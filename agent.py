@@ -1036,6 +1036,9 @@ def openrouter_chat(messages, max_tokens=1800, temperature=0.8, models=None):
     return None, None
 
 
+_llm_cooldowns = {}
+
+
 def llm_write(user_text, history=None, system=None, allow_gemini=True, max_tokens=1800, temperature=0.8,
               models=None):
     history = history or []
@@ -1044,7 +1047,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
     for role, txt in history:
         messages.append({"role": "assistant" if role == "model" else "user", "content": txt})
     messages.append({"role": "user", "content": user_text})
-    if GITHUB_AI_TOKEN:
+    if GITHUB_AI_TOKEN and time.time() >= _llm_cooldowns.get("GITHUB_AI_TOKEN", 0):
         for gh_url, gh_model in (
             ("https://models.github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
         ):
@@ -1067,22 +1070,26 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                         return clean_md(txt.strip()), f"github:{gh_model}"
                 else:
                     log.warning("GitHub Models (%s) HTTP %s: %s", gh_model, r.status_code, (r.text or "")[:120])
-                    if r.status_code == 401:
-                        break
+                    _llm_cooldowns["GITHUB_AI_TOKEN"] = time.time() + 3600
+                    break
             except Exception as e:
                 log.warning("GitHub Models (%s) failed: %s", gh_model, short_reason(e, 70))
+    _now_ts = time.time()
     if GROQ_API_KEY:
         groq_keys = [k.strip() for k in GROQ_API_KEY.split(",") if k.strip()]
         groq_cands = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
-        groq_msgs = [{"role": m["role"], "content": str(m["content"])[:4500]} for m in messages]
+        groq_msgs = [{"role": m["role"], "content": str(m["content"])[:2600]} for m in messages]
         for gk in groq_keys:
             for gm in groq_cands:
+                _ck = f"groq:{gk[-6:]}:{gm}"
+                if _now_ts < _llm_cooldowns.get(_ck, 0):
+                    continue
                 try:
                     r = requests.post(
                         "https://api.groq.com/openai/v1/chat/completions",
                         headers={"Authorization": f"Bearer {gk}", "Content-Type": "application/json"},
                         json={"model": gm, "messages": groq_msgs,
-                              "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
+                              "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 950)},
                         timeout=30,
                     )
                     if r.status_code == 200:
@@ -1091,21 +1098,28 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                             log.info("written by Groq %s", gm)
                             return clean_md(txt.strip()), f"groq:{gm}"
                     else:
+                        if r.status_code == 429:
+                            _llm_cooldowns[_ck] = _now_ts + 70
+                        elif r.status_code in (401, 402, 404):
+                            _llm_cooldowns[_ck] = _now_ts + 3600
                         log.warning("Groq (%s) HTTP %s: %s", gm, r.status_code, r.text[:120])
                 except Exception as e:
                     log.warning("Groq (%s) failed: %s", gm, short_reason(e, 70))
     for _env_k, _ep_url, _ep_models in (
-        ("CEREBRAS_API_KEY", "https://api.cerebras.ai/v1/chat/completions", ("llama-3.3-70b", "qwen-3-32b", "llama3.1-8b")),
-        ("MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions", ("mistral-small-latest", "open-mistral-nemo", "ministral-8b-latest")),
+        ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/chat/completions", ("meta/llama-3.3-70b-instruct", "qwen/qwen3-235b-a22b", "openai/gpt-oss-120b")),
         ("SAMBANOVA_API_KEY", "https://api.sambanova.ai/v1/chat/completions", ("Meta-Llama-3.3-70B-Instruct", "Qwen2.5-72B-Instruct")),
+        ("MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions", ("mistral-small-latest", "open-mistral-nemo", "ministral-8b-latest")),
+        ("CEREBRAS_API_KEY", "https://api.cerebras.ai/v1/chat/completions", ("llama-3.3-70b", "qwen-3-32b", "llama3.1-8b")),
     ):
         _kval = os.environ.get(_env_k, "").strip()
         if not _kval:
             continue
+        if _now_ts < _llm_cooldowns.get(_env_k, 0):
+            continue
         for _em in _ep_models:
             try:
                 r = requests.post(_ep_url, headers={"Authorization": f"Bearer {_kval}", "Content-Type": "application/json"},
-                                  json={"model": _em, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1400)},
+                                  json={"model": _em, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
                                   timeout=35)
                 if r.status_code == 200:
                     txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
@@ -1114,8 +1128,39 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                         return clean_md(txt.strip()), f"{_env_k.lower()}:{_em}"
                 else:
                     log.warning("%s (%s) HTTP %s: %s", _env_k, _em, r.status_code, (r.text or "")[:120])
+                    if r.status_code in (401, 402):
+                        _llm_cooldowns[_env_k] = _now_ts + 3600
+                        break
+                    if r.status_code == 429:
+                        _llm_cooldowns[_env_k] = _now_ts + 70
+                        break
             except Exception as e:
                 log.warning("%s (%s) failed: %s", _env_k, _em, short_reason(e, 70))
+
+    _cf_acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
+        _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
+        for _cfm in ("@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.1-8b-instruct"):
+            try:
+                r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
+                                  json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
+                                  timeout=35)
+                if r.status_code == 200:
+                    txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                    if txt.strip():
+                        log.info("written by Cloudflare Workers AI %s", _cfm)
+                        return clean_md(txt.strip()), f"cloudflare:{_cfm}"
+                else:
+                    log.warning("Cloudflare AI (%s) HTTP %s: %s", _cfm, r.status_code, (r.text or "")[:120])
+                    if r.status_code in (401, 403):
+                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 3600
+                        break
+                    if r.status_code == 429:
+                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 120
+                        break
+            except Exception as e:
+                log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
 
     text, model = openrouter_chat(messages, max_tokens=max_tokens, temperature=temperature, models=models)
     if text:
@@ -2665,6 +2710,12 @@ def qa_verify_and_polish_pkg(pkg, source_text, source_name):
     problem = _qa_precheck_pkg(pkg, src, source_name)
     if problem:
         return False, problem, pkg
+    if os.environ.get("LLM_QA_ENABLED", "0") != "1":
+        new_pkg = dict(pkg)
+        new_pkg["headline"] = _norm_amharic_digits(str(pkg.get("headline") or "").strip())
+        new_pkg["lead"] = _norm_amharic_digits(str(pkg.get("lead") or "").strip())
+        new_pkg["context"] = _norm_amharic_digits(str(pkg.get("context") or "").strip())
+        return True, "Local QA passed (free-tier lean mode)", new_pkg
     payload = json.dumps({
         "today": addis_now().strftime("%Y-%m-%d"),
         "source_name": source_name,
