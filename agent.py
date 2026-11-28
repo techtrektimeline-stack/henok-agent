@@ -674,7 +674,9 @@ def _gemini_call(model, payload, retries=3, timeout=GEMINI_TIMEOUT):
                     return r.json()
                 if r.status_code == 429 and len(keys) > 1:
                     break
-                if r.status_code in (429, 500, 502, 503, 504) and attempt < retries:
+                if r.status_code == 429:
+                    break
+                if r.status_code in (500, 502, 503, 504) and attempt < retries:
                     time.sleep(2 * attempt)
                     continue
                 break
@@ -786,6 +788,9 @@ def gemini_generate(contents, system=None, grounding=False, temperature=0.8, max
             log.warning("Gemini model failed: %s", e)
             if "HTTP 404" in str(e):
                 _gm_bad.add(model)
+            elif "HTTP 429" in str(e):
+                _gm_cooldown_until = time.time() + 300
+                break
     if grounding and last_err and "HTTP 400" in str(last_err):
         payload.pop("tools", None)
         for model in gemini_active_models():
@@ -1062,6 +1067,32 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                 return clean_md(g_text), f"gemini:{g_model}"
         except Exception as e:
             log.warning("Gemini-first failed, using fallback chain: %s", short_reason(e, 100))
+    _now_ts = time.time()
+    _cf_acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
+        _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
+        for _cfm in ("@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/openai/gpt-oss-120b"):
+            try:
+                r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
+                                  json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
+                                  timeout=35)
+                if r.status_code == 200:
+                    txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                    if txt.strip():
+                        log.info("written by Cloudflare Workers AI %s", _cfm)
+                        return clean_md(txt.strip()), f"cloudflare:{_cfm}"
+                else:
+                    log.warning("Cloudflare AI (%s) HTTP %s: %s", _cfm, r.status_code, (r.text or "")[:120])
+                    if r.status_code in (401, 403):
+                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 3600
+                        break
+                    if r.status_code == 429:
+                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 120
+                        break
+            except Exception as e:
+                log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
+
     if GITHUB_AI_TOKEN and time.time() >= _llm_cooldowns.get("GITHUB_AI_TOKEN", 0):
         for gh_url, gh_model in (
             ("https://models.github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
@@ -1089,7 +1120,6 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                     break
             except Exception as e:
                 log.warning("GitHub Models (%s) failed: %s", gh_model, short_reason(e, 70))
-    _now_ts = time.time()
     if GROQ_API_KEY:
         groq_keys = [k.strip() for k in GROQ_API_KEY.split(",") if k.strip()]
         groq_cands = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
@@ -1151,31 +1181,6 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                         break
             except Exception as e:
                 log.warning("%s (%s) failed: %s", _env_k, _em, short_reason(e, 70))
-
-    _cf_acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
-    _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
-    if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
-        _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
-        for _cfm in ("@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/openai/gpt-oss-120b"):
-            try:
-                r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
-                                  json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
-                                  timeout=35)
-                if r.status_code == 200:
-                    txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-                    if txt.strip():
-                        log.info("written by Cloudflare Workers AI %s", _cfm)
-                        return clean_md(txt.strip()), f"cloudflare:{_cfm}"
-                else:
-                    log.warning("Cloudflare AI (%s) HTTP %s: %s", _cfm, r.status_code, (r.text or "")[:120])
-                    if r.status_code in (401, 403):
-                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 3600
-                        break
-                    if r.status_code == 429:
-                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 120
-                        break
-            except Exception as e:
-                log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
 
     text, model = openrouter_chat(messages, max_tokens=max_tokens, temperature=temperature, models=models)
     if text:
@@ -5054,7 +5059,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         return "busy"
     try:
         _last_ai_error["hunt"] = ""
-        if not (GEMINI_API_KEY or OPENROUTER_API_KEY or GITHUB_AI_TOKEN or GROQ_API_KEY):
+        if not (GEMINI_API_KEY or OPENROUTER_API_KEY or GITHUB_AI_TOKEN or GROQ_API_KEY or os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()):
             return "nokey"
         today = addis_now().strftime("%Y-%m-%d")
         daily = hunt_daily[brand]
@@ -5290,7 +5295,7 @@ def hunter_loop(brand):
                 _hunt_health(brand, st)
         except Exception as e:
             log.error("hunter loop error (%s): %s", brand, e)
-        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "2" if brand == "media" else "10"))) * 60)
+        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "15" if brand == "media" else "20"))) * 60)
         time.sleep(max(60, _sec))
 
 
@@ -5301,7 +5306,7 @@ def start_hunter():
     if os.environ.get("HUNTER_SPORT_ENABLED", "1") != "0":
         threading.Thread(target=hunter_loop, args=("sport",), daemon=True, name="hunter-sport").start()
     log.info("Hunters started (media every %s min, sport every %s min, quiet %s)",
-             os.environ.get("HUNT_INTERVAL_MIN", "10"), os.environ.get("HUNT_SPORT_INTERVAL_MIN", "15"),
+             os.environ.get("HUNT_INTERVAL_MIN", "15"), os.environ.get("HUNT_SPORT_INTERVAL_MIN", "20"),
              os.environ.get("HUNT_QUIET", "23-6") or "off")
 
 
