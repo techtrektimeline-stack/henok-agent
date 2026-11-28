@@ -322,7 +322,7 @@ CATEGORIES = {
 }
 CUSTOM_LABEL = "✍️ የራሴን ርዕስ እጽፋለሁ"
 
-SPORT_WORDS = ["ስፖርት", "እግር ኳስ", "ኳስ", "ጎል", "ዝውውር", "ፕሪሚየር ሊግ", "ሻምፒየንስ ሊግ", "ኦሎምፒክ", "ቅዱስ ጊዮርጊስ",
+SPORT_WORDS = ["ስፖርት", "እግር ኳስ", "ኳስ", "ጎል አስቆጠ", "ጎል ተቆጠረ", "ዝውውር", "ፕሪሚየር ሊግ", "ሻምፒየንስ ሊግ", "ኦሎምፒክ", "ቅዱስ ጊዮርጊስ",
                "football", "soccer", "premier league", "champions league", "la liga", "serie a", "bundesliga",
                "goal", "goals", "transfer", "arsenal", "chelsea", "liverpool", "man utd", "manchester united",
                "manchester city", "tottenham", "barcelona", "real madrid", "olympic", "olympics", "match", "fixture"]
@@ -1039,14 +1039,29 @@ def openrouter_chat(messages, max_tokens=1800, temperature=0.8, models=None):
 _llm_cooldowns = {}
 
 
+NEWS_GEMINI_FIRST = os.environ.get("NEWS_GEMINI_FIRST", "1").strip() != "0"
+
+
 def llm_write(user_text, history=None, system=None, allow_gemini=True, max_tokens=1800, temperature=0.8,
-              models=None):
+              models=None, gemini_first=False):
     history = history or []
     sys_prompt = system or system_prompt()
     messages = [{"role": "system", "content": sys_prompt}]
     for role, txt in history:
         messages.append({"role": "assistant" if role == "model" else "user", "content": txt})
     messages.append({"role": "user", "content": user_text})
+    # Amharic writing: Gemini is far stronger in Amharic than GPT-4o-mini / Llama / gpt-oss, so it goes first.
+    if gemini_first and NEWS_GEMINI_FIRST and allow_gemini and GEMINI_API_KEY:
+        try:
+            _g_contents = [{"role": r, "parts": [{"text": t}]} for r, t in (history or [])]
+            _g_contents.append({"role": "user", "parts": [{"text": user_text}]})
+            g_text, _, g_model = gemini_generate(_g_contents, system=sys_prompt, temperature=temperature,
+                                                 max_tokens=max(max_tokens, 4096))
+            if g_text and g_text.strip():
+                log.info("written by Gemini %s (first choice for Amharic)", g_model)
+                return clean_md(g_text), f"gemini:{g_model}"
+        except Exception as e:
+            log.warning("Gemini-first failed, using fallback chain: %s", short_reason(e, 100))
     if GITHUB_AI_TOKEN and time.time() >= _llm_cooldowns.get("GITHUB_AI_TOKEN", 0):
         for gh_url, gh_model in (
             ("https://models.github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
@@ -1188,7 +1203,7 @@ def polish_amharic(text):
         "number, score, hashtag, name and the structure/emojis exactly as they are. Do not add or remove facts. "
         "Plain text only, no markdown. Output only the rewritten text.\n\n" + text
     )
-    out, _ = llm_write(prompt, allow_gemini=True, max_tokens=4000, temperature=0.4)
+    out, _ = llm_write(prompt, allow_gemini=True, max_tokens=4000, temperature=0.4, gemini_first=True)
     if out and len(out) > len(text) * 0.5:
         return out
     return text
@@ -1742,7 +1757,7 @@ def amharic_story_lines(stories):
               "(Ethiopic script). Keep exact format `N|<headline>|<summary>` — one line per item, nothing else.")
     prompt = ("Translate ALL items below into Amharic news style (headline max 8 words, summary 1 complete sentence). "
               "Do NOT skip any item and do NOT leave English sentences untranslated.\n" + listing)
-    text, _ = llm_write(prompt, system=sys_tr, max_tokens=2800, temperature=0.2, allow_gemini=True, models=NEWS_WRITER_MODELS)
+    text, _ = llm_write(prompt, system=sys_tr, max_tokens=2800, temperature=0.2, allow_gemini=True, models=NEWS_WRITER_MODELS, gemini_first=True)
     out = {}
     for ln in (text or "").splitlines():
         m = re.match(r"^\s*(\d+)\s*\|(.+?)\|(.+)$", ln)
@@ -1767,40 +1782,21 @@ def run_news(chat_id, label, topic, brand=None, segment=None):
             tg_items = fetch_tg_channel_items(brand, max_age_hours=8, per_channel=3)
             feed_items = fetch_feed_items(brand, max_age_hours=8, per_feed=5)
             trends = fetch_google_trends(max_age_hours=24) if brand == "media" else []
-        if brand == "media" and daily["count"] == 0 and not manual:
-            try:
-                _hints = " | ".join(it.get("title", "") for it in (tg_items + feed_items + trends)[:15])
-                _sday = build_sekela_day_or_holiday(today, trending_hints=_hints, llm_call=_pipe_llm_call)
-                if _sday:
-                    _day_bg, _day_ai = fetch_image(_sday["image_prompt"], brand="media")
-                    _day_bg = _day_bg or _fallback_backdrop(brand="media")
-                    _day_card = compose_card(_day_bg, _sday["headline"], BRANDS["media"]["badge"], ai=_day_ai, brand="media")
-                    _day_post = f"{_sday['headline']}\n#Ethiopia #ኢትዮጵያ\n\n{_sday['body']}\n\n{brand_footer('media')}"
-                    present_draft(OWNER_ID, f"🌅 ሰከላ ዳይ ({_sday['observance_name']})", {
-                        "post": _day_post, "headline": _sday["headline"], "image": _day_card or _day_bg,
-                        "card": bool(_day_card), "sources": [("ሰከላ ዳይ", BRANDS["media"]["tg_link"])],
-                        "unverified": False, "brand": "media", "pkg": {"headline": _sday["headline"]},
-                        "facts": _sday["body"], "bg": _day_bg, "real": False, "is_ai": _day_ai,
-                    }, f"🌅 የጠዋት ሰከላ ዳይ — {_sday['observance_name']}")
-                    daily["count"] += 1
-                    return "sekela_day"
-            except Exception as _sde:
-                log.info("Sekela Day check skipped: %s", _sde)
-            if brand == "media":
-                tg_items = [it for it in tg_items if not has_any(it["title"], SPORT_WORDS)]
-                trends = [t for t in trends if not has_any(t["title"], SPORT_WORDS)]
-                feed_items = [it for it in feed_items if not has_any(it["title"], SPORT_WORDS)]
-            primary_pool = tg_items + feed_items
-            feeds_txt = feed_items_text(primary_pool + trends[:6])
-            stories, sources = scan_stories(topic, hours=24, n=4, feeds=feeds_txt)
-            if not stories and (primary_pool or trends):
-                kws = [w for w in re.findall(r"[A-Za-z0-9ሀ-፼]{3,}", topic.lower()) if w not in STOP_KEYS]
-                pool = primary_pool or trends
-                matched = [it for it in pool if any(k in it["title"].lower() for k in kws)] if kws else []
-                stories = stories_from_feeds(matched or pool, n=4)
-                if not sources:
-                    sources = [(s["outlets"], s["link"]) for s in stories if s.get("link")]
-            am = amharic_story_lines(stories) if stories else {}
+        if brand == "media":
+            tg_items = [it for it in tg_items if not has_any(it["title"], SPORT_WORDS)]
+            trends = [t for t in trends if not has_any(t["title"], SPORT_WORDS)]
+            feed_items = [it for it in feed_items if not has_any(it["title"], SPORT_WORDS)]
+        primary_pool = tg_items + feed_items
+        feeds_txt = feed_items_text(primary_pool + trends[:6])
+        stories, sources = scan_stories(topic, hours=24, n=4, feeds=feeds_txt)
+        if not stories and (primary_pool or trends):
+            kws = [w for w in re.findall(r"[A-Za-z0-9ሀ-፼]{3,}", topic.lower()) if w not in STOP_KEYS]
+            pool = primary_pool or trends
+            matched = [it for it in pool if any(k in it["title"].lower() for k in kws)] if kws else []
+            stories = stories_from_feeds(matched or pool, n=4)
+            if not sources:
+                sources = [(s["outlets"], s["link"]) for s in stories if s.get("link")]
+        am = amharic_story_lines(stories) if stories else {}
         nid = uuid.uuid4().hex[:10]
         with state_lock:
             news_cache[nid] = {"label": label, "topic": topic, "stories": stories, "sources": sources,
@@ -1840,6 +1836,27 @@ def build_image_prompt(scene, brand="media", segment=None):
 def pollinations_url(prompt, model="flux"):
     return (f"https://image.pollinations.ai/prompt/{quote(prompt[:520], safe='')}"
             f"?model={model}&width=1080&height=1350&nologo=true&seed={int(time.time())}")
+
+
+def fetch_image(prompt, brand="media", segment=None):
+    """AI background for cards. Returns (image_bytes, is_ai) or (None, False).
+    Order: Gemini Imagen (3:4 portrait) -> Pollinations flux (1080x1350, 20s)."""
+    prompt = (prompt or "").strip()
+    if not prompt:
+        return None, False
+    if GEMINI_API_KEY:
+        try:
+            return gen_gemini_image(prompt, aspect="3:4", timeout=25), True
+        except Exception as e:
+            log.info("fetch_image: Gemini failed: %s", short_reason(e, 120))
+    try:
+        r = requests.get(pollinations_url(prompt), timeout=20)
+        if r.status_code == 200 and _valid_image(r.content, r.headers.get("Content-Type", "")):
+            return r.content, True
+        log.info("fetch_image: Pollinations HTTP %s", r.status_code)
+    except Exception as e:
+        log.info("fetch_image: Pollinations failed: %s", short_reason(e, 120))
+    return None, False
 
 
 def _fallback_backdrop(brand="media", segment=None, width=1080, height=1350):
@@ -2986,7 +3003,7 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
                  .replace("{mode_note}", (UNVERIFIED_NOTE if (unverified and segment != "bego") else "") + ("\nSHORT NOTES RULE: Only ~" + str(len((facts or "").split())) + " words of facts are given. Write ONLY 2-3 concise sentences strictly from these facts. NEVER invent cities, numbers, or details not in the notes!\n" if len((facts or "").split()) < 45 and segment not in ("coffee", "bego") else ""))) + learning_block(brand) + extra
         text, engine = llm_write(brief, system=NEWSROOM_SYSTEM, max_tokens=3000,
                                  temperature=0.55 if segment == "coffee" else (0.35 if segment == "bego" else (0.5 if attempt == 0 else 0.3)),
-                                 allow_gemini=True, models=NEWS_WRITER_MODELS)
+                                 allow_gemini=True, models=NEWS_WRITER_MODELS, gemini_first=True)
         if not text:
             continue
         last_text = text
@@ -4119,6 +4136,7 @@ def classify_sport_topic(text):
 
 hunt_locks = {"media": threading.Lock(), "sport": threading.Lock()}
 hunt_daily = {"media": {"date": "", "count": 0}, "sport": {"date": "", "count": 0}}
+_sday_checked = {"date": ""}
 recent_outlets = {"media": [], "sport": []}
 recent_picks = {"media": [], "sport": []}
 BALANCE_WINDOW = 4
@@ -5073,6 +5091,28 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         rss_pool = filter_fresh_items(tg_items + feed_items + gnews_items + besoccer_items + _buzz_items, max_age_hours=6 if not manual else 8)
         feeds_txt = feed_items_text(rss_pool)
 
+        # Sekela Day / Ethiopian holiday card: checked once per day, only on the automatic morning scan
+        if brand == "media" and daily["count"] == 0 and not manual and _sday_checked["date"] != today:
+            _sday_checked["date"] = today
+            try:
+                _hints = " | ".join(it.get("title", "") for it in (tg_items + feed_items + trends)[:15])
+                _sday = build_sekela_day_or_holiday(today, trending_hints=_hints, llm_call=_pipe_llm_call)
+                if _sday:
+                    _day_bg, _day_ai = fetch_image(_sday["image_prompt"], brand="media")
+                    _day_bg = _day_bg or _fallback_backdrop(brand="media")
+                    _day_card = compose_card(_day_bg, _sday["headline"], BRANDS["media"]["badge"], ai=_day_ai, brand="media")
+                    _day_post = f"{_sday['headline']}\n#Ethiopia #ኢትዮጵያ\n\n{_sday['body']}\n\n{brand_footer('media')}"
+                    present_draft(OWNER_ID, f"🌅 ሰከላ ዳይ ({_sday['observance_name']})", {
+                        "post": _day_post, "headline": _sday["headline"], "image": _day_card or _day_bg,
+                        "card": bool(_day_card), "sources": [("ሰከላ ዳይ", BRANDS["media"]["tg_link"])],
+                        "unverified": False, "brand": "media", "pkg": {"headline": _sday["headline"]},
+                        "facts": _sday["body"], "bg": _day_bg, "real": False, "is_ai": _day_ai,
+                    }, f"🌅 የጠዋት ሰከላ ዳይ — {_sday['observance_name']}")
+                    daily["count"] += 1
+                    return "sekela_day"
+            except Exception as _sde:
+                log.info("Sekela Day check skipped: %s", _sde)
+
         def unseen(lst, min_imp=None):
             return [s for s in lst if (min_imp is None or s["importance"] >= min_imp)
                     and not is_seen(f"{s['title']} {s['summary']}")]
@@ -5089,9 +5129,12 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                 st_txt = f"{it.get('title', '')} {it.get('summary', '')}".lower()
                 if any(w in st_txt for w in _sport_skip) and not any(t in st_txt for t in _eth_terms):
                     return False
-                if not classify_sport_story(it, allow_transfers=False)["keep"]:
-                    return False
+                _cls = classify_sport_story(it, allow_transfers=False)
                 tp = classify_sport_topic(st_txt)
+                if not _cls["keep"]:
+                    # Headlines from football feeds rarely contain "beat/won/goal"; accept big-league / Ethiopian football news anyway.
+                    if _cls.get("reason") != "not match/Ethiopian sport" or tp not in ("premier", "champions", "ethiopian_football"):
+                        return False
                 if tp in ("premier", "champions", "ethiopian_football"):
                     return True
                 if tp in ("athletics", "boxing"):
@@ -5195,6 +5238,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         d = build_draft(topic, facts=facts, sources=sources, allow_fallback=True, brand=brand,
                         photo_urls=best_match_links, story_image=best_match_img, segment=segment, extra_images=best_extra_imgs)
         if not d:
+            _last_ai_error["hunt"] = "ድራፍት አልተዘጋጀም (ጸሐፊ AI ወይም QA ማጣሪያ ውድቅ አደረገ)"
             return "failed"
         hdr = HUNT_HEADERS["coffee"] if segment == "coffee" else HUNT_HEADERS[brand]
         present_draft(OWNER_ID, "ሰበር ዜና", d, hdr, start)
@@ -5211,6 +5255,25 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         lock.release()
 
 
+_hunt_fail_streak = {"media": 0, "sport": 0}
+_hunt_last_alert = {"media": 0.0, "sport": 0.0}
+
+
+def _hunt_health(brand, status):
+    """Alert the owner (max once per 3h per brand) after 4 consecutive failed hunts."""
+    if status == "failed":
+        _hunt_fail_streak[brand] += 1
+    elif status in ("sent", "sekela_day"):
+        _hunt_fail_streak[brand] = 0
+    if _hunt_fail_streak[brand] >= 4 and time.time() - _hunt_last_alert[brand] > 3 * 3600:
+        _hunt_last_alert[brand] = time.time()
+        try:
+            bot.send_message(OWNER_ID, f"⚠️ ሄኖክ፣ {brand_label(brand)} ዜና ፈላጊ {_hunt_fail_streak[brand]} ጊዜ ተከታትሎ አልተሳካም።"
+                             + (_ai_error_hint() or "\n🔍 ምክንያት: ድራፍት አልተዘጋጀም (Render ሎግ ተመልከት)") + "\n\n/ai_status ብለህ ሁኔታውን ተመልከት።")
+        except Exception as e:
+            log.warning("hunt alert failed: %s", e)
+
+
 def hunter_loop(brand):
     time.sleep(15 if brand == "media" else 75)
     interval_env = "HUNT_INTERVAL_MIN" if brand == "media" else "HUNT_SPORT_INTERVAL_MIN"
@@ -5224,6 +5287,7 @@ def hunter_loop(brand):
                 st = hunt_once(brand=brand, min_importance=4 if (morning_guarantee or daily_n == 0) else None,
                                force_strict=False if (morning_guarantee or daily_n == 0) else None)
                 log.info("hunt %s: %s (daily=%d)", brand, st, daily_n)
+                _hunt_health(brand, st)
         except Exception as e:
             log.error("hunter loop error (%s): %s", brand, e)
         _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "2" if brand == "media" else "10"))) * 60)
@@ -5932,7 +5996,7 @@ def prepare_video_draft(url, source_name="", chat_id=None):
                                                     "if given). LEAD 1-2 sentences, CONTEXT 3-4 sentences. Put NONE in "
                                                     "OFFICIAL.\n") + learning_block("sport"))
         text, _ = llm_write(brief, system=NEWSROOM_SYSTEM, max_tokens=2500, temperature=0.5, allow_gemini=True,
-                            models=NEWS_WRITER_MODELS)
+                            models=NEWS_WRITER_MODELS, gemini_first=True)
         pkg = parse_package(text or "")
         headline = clean_headline(pkg.get("headline"), _para(pkg.get("lead")), max_words=7) or "የጎል ቪዲዮ"
         tags = " ".join(build_tags("sport", pkg.get("tags"), headline))
@@ -8233,7 +8297,7 @@ def _manual_hunt(chat_id, brand, min_importance=5):
     what = "ሰበር ዜናዎችን" if brand == "media" else "የስፖርት ዜናዎችን እና ቀጥታ ጎሎችን"
     ack_id = send_progress(chat_id, f"⏳ ሄኖክ፣ {what} እየፈተሽኩ ነው (ከ15-40 ሰከንድ)...")
     status = hunt_once(manual=True, min_importance=min_importance, brand=brand, force_strict=False)
-    if status == "sent":
+    if status in ("sent", "sekela_day"):
         drop_message(chat_id, ack_id)
         return
     msgs = {
