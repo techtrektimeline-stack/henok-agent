@@ -1141,7 +1141,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
     _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
     if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
         _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
-        for _cfm in ("@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.1-8b-instruct"):
+        for _cfm in ("@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/openai/gpt-oss-120b"):
             try:
                 r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
                                   json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
