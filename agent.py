@@ -5425,11 +5425,62 @@ LEAGUE_TAGS = {"eng.1": "#PremierLeague #ፕሪሚየርሊግ", "uefa.champions
                "uefa.europa": "#EuropaLeague", "esp.1": "#LaLiga #ላሊጋ", "ita.1": "#SerieA #ሴሪኤ",
                "ger.1": "#Bundesliga", "fra.1": "#Ligue1",
                "fifa.worldq.caf": "#Walias #Ethiopia #CAF", "caf.nations": "#AFCON #Walias", "fifa.friendly": "#InternationalFriendly"}
-TEAM_AM = {"ethiopia": "ኢትዮጵያ (ዋልያዎቹ)", "manchester united": "ማንቸስተር ዩናይትድ", "manchester city": "ማንቸስተር ሲቲ", "arsenal": "አርሰናል", "chelsea": "ቼልሲ",
-           "liverpool": "ሊቨርፑል", "tottenham": "ቶተንሃም", "newcastle": "ኒውካስል", "aston villa": "አስቶን ቪላ",
-           "everton": "ኤቨርተን", "west ham": "ዌስትሃም", "brighton": "ብራይተን", "barcelona": "ባርሴሎና", "real madrid": "ሪያል ማድሪድ",
-           "atletico": "አትሌቲኮ ማድሪድ", "bayern": "ባየርን ሙኒክ", "dortmund": "ቦሩሲያ ዶርትሙንድ", "paris saint": "ፓሪስ ሴንት ዠርሜን",
-           "juventus": "ጁቬንቱስ", "inter": "ኢንተር ሚላን", "milan": "ኤሲ ሚላን", "napoli": "ናፖሊ", "roma": "ሮማ"}
+TEAM_AM = {
+    "ethiopia": "ኢትዮጵያ (ዋልያዎቹ)", "saint george": "ቅዱስ ጊዮርጊስ", "ethiopian coffee": "ኢትዮጵያ ቡና", "fasil kenema": "ፋሲል ከነማ",
+    "bahir dar kenema": "ባህር ዳር ከነማ",
+    # Premier League
+    "arsenal": "አርሰናል", "aston villa": "አስቶን ቪላ", "bournemouth": "ቦርንማውዝ", "brentford": "ብረንትፎርድ", "brighton": "ብራይተን",
+    "burnley": "በርንሊ", "chelsea": "ቼልሲ", "crystal palace": "ክሪስታል ፓላስ", "everton": "ኤቨርተን", "fulham": "ፉልሃም",
+    "leeds united": "ሊድስ ዩናይትድ", "leeds": "ሊድስ ዩናይትድ", "liverpool": "ሊቨርፑል", "manchester city": "ማንቸስተር ሲቲ",
+    "manchester united": "ማንቸስተር ዩናይትድ", "newcastle united": "ኒውካስል ዩናይትድ", "newcastle": "ኒውካስል ዩናይትድ",
+    "nottingham forest": "ኖቲንግሃም ፎረስት", "sunderland": "ሰንደርላንድ", "tottenham": "ቶተንሃም", "west ham": "ዌስትሃም",
+    "wolverhampton": "ወልቭስ", "wolves": "ወልቭስ", "leicester": "ሌስተር ሲቲ", "southampton": "ሳውዝሃምፕተን", "ipswich": "ኢፕስዊች",
+    "sheffield united": "ሼፊልድ ዩናይትድ", "west bromwich": "ዌስት ብሮም", "middlesbrough": "ሚድልስብራ", "luton": "ሉተን",
+    # La Liga
+    "real madrid": "ሪያል ማድሪድ", "barcelona": "ባርሴሎና", "atletico madrid": "አትሌቲኮ ማድሪድ", "atletico": "አትሌቲኮ ማድሪድ",
+    "sevilla": "ሴቪያ", "real sociedad": "ሪያል ሶሲዬዳድ", "real betis": "ሪያል ቤቲስ", "betis": "ሪያል ቤቲስ", "villarreal": "ቪያሪያል",
+    "athletic": "አትሌቲክ ቢልባኦ", "valencia": "ቫሌንሲያ", "girona": "ጂሮና", "celta vigo": "ሴልታ ቪጎ", "celta": "ሴልታ ቪጎ",
+    "osasuna": "ኦሳሱና", "getafe": "ሄታፌ", "rayo vallecano": "ራዮ ቫዬካኖ", "mallorca": "ማዮርካ", "alaves": "ዴፖርቲቮ አላቬስ",
+    "las palmas": "ላስ ፓልማስ", "espanyol": "ኤስፓኞል", "leganes": "ሌጋኔስ", "valladolid": "ቫያዶሊድ", "elche": "ኤልቼ",
+    "levante": "ሌቫንቴ", "real oviedo": "ሪያል ኦቪዬዶ", "oviedo": "ሪያል ኦቪዬዶ", "cadiz": "ካዲዝ", "almeria": "አልሜሪያ", "granada": "ግራናዳ",
+    # Serie A
+    "juventus": "ጁቬንቱስ", "inter milan": "ኢንተር ሚላን", "internazionale": "ኢንተር ሚላን", "milan": "ኤሲ ሚላን", "napoli": "ናፖሊ",
+    "roma": "ሮማ", "lazio": "ላዚዮ", "atalanta": "አታላንታ", "fiorentina": "ፊዮሬንቲና", "bologna": "ቦሎኛ", "torino": "ቶሪኖ",
+    "genoa": "ጄኖዋ", "udinese": "ኡዲኔዜ", "sassuolo": "ሳሱሎ", "cagliari": "ካያሪ", "parma": "ፓርማ", "como": "ኮሞ",
+    "verona": "ቬሮና", "lecce": "ሌቼ", "cremonese": "ክሬሞኔዜ", "pisa": "ፒሳ",
+    # Bundesliga
+    "bayern": "ባየርን ሙኒክ", "dortmund": "ቦሩሲያ ዶርትሙንድ", "rb leipzig": "አር ቢ ላይፕዚሽ", "leipzig": "አር ቢ ላይፕዚሽ",
+    "leverkusen": "ባየር ሌቨርኩሰን", "eintracht frankfurt": "አይንትራኽት ፍራንክፈርት", "stuttgart": "ሽቱትጋርት", "wolfsburg": "ቮልፍስቡርግ",
+    "monchengladbach": "ቦሩሲያ ሞንሸንግላድባኽ", "freiburg": "ፍራይቡርግ", "werder bremen": "ቨርደር ብሬመን", "union berlin": "ዩኒየን በርሊን",
+    "hoffenheim": "ሆፈንሃይም", "mainz": "ማይንዝ", "augsburg": "አውግስቡርግ", "heidenheim": "ሃይደንሃይም", "st pauli": "ሴንት ፓውሊ",
+    "koln": "ኮሎኝ", "hamburg": "ሃምቡርግ",
+    # Ligue 1
+    "paris saint germain": "ፓሪስ ሴንት ዠርሜን", "paris saint": "ፓሪስ ሴንት ዠርሜን", "marseille": "ማርሴይ", "lyon": "ሊዮን", "monaco": "ሞናኮ",
+    "lille": "ሊል", "nice": "ኒስ", "lens": "ሌንስ", "rennes": "ሬን", "nantes": "ናንት", "strasbourg": "ስትራስቡርግ", "brest": "ብሬስት",
+    "toulouse": "ቱሉዝ", "reims": "ሬንስ", "montpellier": "ሞንፔሊዬ",
+    # Europe
+    "benfica": "ቤንፊካ", "porto": "ፖርቶ", "sporting cp": "ስፖርቲንግ ሊዝበን", "sporting lisbon": "ስፖርቲንግ ሊዝበን", "ajax": "አያክስ",
+    "psv": "ፒኤስቪ", "feyenoord": "ፌይኖርድ", "celtic": "ሴልቲክ", "rangers": "ሬንጀርስ", "galatasaray": "ጋላታሳራይ", "fenerbahce": "ፌኔርባቼ",
+    "besiktas": "በሺክታሽ", "brugge": "ክለብ ብሩክ", "shakhtar": "ሻክታር", "salzburg": "ሳልዝበርግ", "copenhagen": "ኮፐንሃገን",
+    "olympiacos": "ኦሊምፒያኮስ", "slavia prague": "ስላቪያ ፕራግ", "qarabag": "ቃራባግ", "bodo glimt": "ቦዶ ግሊምት", "pafos": "ፓፎስ",
+    "union saint gilloise": "ዩኒየን ሴንት ዥሎዝ", "kairat": "ካይራት", "young boys": "ያንግ ቦይስ",
+}
+_TEAM_QUALIFIERS = {"women", "ladies", "u17", "u18", "u19", "u20", "u21", "u23", "ii", "b", "reserves", "youth"}
+_TEAM_NOISE = {"fc", "cf", "afc", "sc", "ac", "club", "de", "the", "calcio", "futbol", "football", "deportivo", "cd", "ud", "rc", "ssc", "as", "us"}
+
+
+def _norm_team(s):
+    import unicodedata
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    return " ".join(w for w in s.split())
+
+
+def _strip_noise(s):
+    return " ".join(w for w in s.split() if w not in _TEAM_NOISE)
+
+
+_TEAM_AM_KEYS = sorted(((_strip_noise(_norm_team(k)) or _norm_team(k), v) for k, v in TEAM_AM.items()), key=lambda kv: -len(kv[0]))
 DEFAULT_FAVORITES = ["Ethiopia", "Arsenal", "Chelsea", "Liverpool", "Manchester United", "Manchester City", "Tottenham", "Newcastle",
                      "Barcelona", "Real Madrid", "Bayern", "Paris Saint", "Juventus", "Inter", "Milan", "Atletico", "Dortmund"]
 WEEKDAY_AM = ["ሰኞ", "ማክሰኞ", "ረቡዕ", "ሐሙስ", "ዓርብ", "ቅዳሜ", "እሁድ"]
@@ -5441,9 +5492,18 @@ _UA = {"User-Agent": "Mozilla/5.0 SekelaSportBot"}
 
 
 def team_am(name):
-    low = (name or "").lower()
-    for k, v in TEAM_AM.items():
-        if k in low:
+    """Full Amharic club name. Unknown / youth / women's sides stay fully in English (never a mixed name)."""
+    n = _strip_noise(_norm_team(name))
+    if not n:
+        return name
+    for k, v in _TEAM_AM_KEYS:
+        if n == k:
+            return v
+    for k, v in _TEAM_AM_KEYS:
+        if re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", n):
+            left = set(re.sub(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", " ", n).split())
+            if left & _TEAM_QUALIFIERS:
+                return name
             return v
     return name
 
@@ -5557,42 +5617,160 @@ def espn_scoreboard(league, dates=None):
                         "detail": typ.get("shortDetail", ""), "home": (home.get("team") or {}).get("displayName", "?"),
                         "away": (away.get("team") or {}).get("displayName", "?"),
                         "home_id": str((home.get("team") or {}).get("id", "")),
-                        "away_id": str((away.get("team") or {}).get("id", "")), "hs": hs, "as": as_, "goals": goals})
+                        "away_id": str((away.get("team") or {}).get("id", "")), "hs": hs, "as": as_, "goals": goals,
+                        "home_logo": (home.get("team") or {}).get("logo") or "", "away_logo": (away.get("team") or {}).get("logo") or ""})
         return out
     except Exception as e:
         log.info("ESPN %s failed: %s", league, short_reason(e, 100))
         return []
 
 
-def find_match_photo(m):
-    if not m or not m.get("id") or not m.get("league"):
-        return None
+_match_photo_cache = {}
+
+
+def _fold_ascii(s):
+    import unicodedata
+    return " ".join(unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().split())
+
+
+def _latest_scorer(m):
+    """(player, club) of the newest goal - only when ESPN's goal list is in sync with the scoreline."""
+    goals = [g for g in (m.get("goals") or [])]
+    if not goals or len(goals) != int(m.get("hs", 0)) + int(m.get("as", 0)):
+        return "", ""
+    g = goals[-1]
+    who = (g.get("player") or "").strip()
+    if not who:
+        return "", ""
+    club = m["home"] if g.get("team_id") == m.get("home_id") else m["away"]
+    return who, club
+
+
+def _first_real_photo(urls, limit=4):
+    for u in (urls or [])[:limit]:
+        b = download_photo(u)
+        if b:
+            return b
+    return None
+
+
+def _espn_summary_photos(m):
+    """(match photo, venue photo) from ESPN /summary: article.images, news images, gameInfo.venue.images."""
+    r = _espn_get(f"/apis/site/v2/sports/soccer/{m['league']}/summary", {"event": m["id"]}, timeout=(3, 6))
+    if r is None:
+        return None, None
+    js = r.json()
+    match_urls, page_urls, venue_urls = [], [], []
+
+    def _add(lst, im):
+        u = (im or {}).get("url") or (im or {}).get("href")
+        if u and int((im or {}).get("width") or 700) >= 500:
+            lst.append(u)
+    for im in (js.get("article") or {}).get("images") or []:
+        _add(match_urls, im)
+    news = js.get("news")
+    arts = news.get("articles") if isinstance(news, dict) else (news or [])
+    for n in arts or []:
+        if not isinstance(n, dict):
+            continue
+        for im in n.get("images") or []:
+            _add(match_urls, im)
+        href = ((n.get("links") or {}).get("web") or {}).get("href")
+        if href:
+            page_urls.append(href)
+    for im in (((js.get("gameInfo") or {}).get("venue") or {}).get("images") or []):
+        _add(venue_urls, im)
+    match_b = _first_real_photo(match_urls)
+    if not match_b and page_urls:
+        match_b = find_real_photo(page_urls[:2], max_pages=2)
+    venue_b = None if match_b else _first_real_photo(venue_urls)
+    return match_b, venue_b
+
+
+def _news_photo_search(query):
+    """Real news photo for a query (scorer + club, or both teams): Bing News RSS -> publisher page og:image."""
+    from urllib.parse import unquote
     try:
-        r = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/{m['league']}/summary",
-                         params={"event": m["id"]}, headers=_UA, timeout=3)
+        r = requests.get("https://www.bing.com/news/search", params={"q": query, "format": "rss", "mkt": "en-US"},
+                         headers=_PHOTO_HEADERS, timeout=8)
         if r.status_code != 200:
             return None
-        js = r.json()
-        img_urls, page_urls = [], []
-        for im in (js.get("article") or {}).get("images") or []:
-            if im.get("url") and int(im.get("width") or 700) >= 600:
-                img_urls.append(im["url"])
-        for n in js.get("news") or []:
-            for im in n.get("images") or []:
-                if im.get("url") and int(im.get("width") or 700) >= 600:
-                    img_urls.append(im["url"])
-            href = ((n.get("links") or {}).get("web") or {}).get("href")
-            if href:
-                page_urls.append(href)
-        for u in img_urls[:3]:
-            b = download_photo(u)
-            if b:
-                return b
-        if page_urls:
-            return find_real_photo(page_urls[:2], max_pages=2)
+        urls = []
+        for chunk in r.text.split("<item>")[1:8]:
+            mm = re.search(r"<link>(.*?)</link>", chunk, re.S)
+            if not mm:
+                continue
+            link = html_lib.unescape(mm.group(1)).strip()
+            q = parse_qs(urlparse(link).query).get("url")
+            urls.append(unquote(q[0]) if q else link)
+        photo = find_real_photo(urls, max_pages=3) if urls else None
+        if photo:
+            return photo
     except Exception as e:
-        log.info("match photo lookup skipped: %s", short_reason(e, 80))
+        log.info("news photo search (bing) skipped: %s", short_reason(e, 80))
+    try:
+        r2 = requests.get("https://news.google.com/rss/search",
+                          params={"q": query + " when:2d", "hl": "en-US", "gl": "US", "ceid": "US:en"},
+                          headers=_PHOTO_HEADERS, timeout=8)
+        if r2.status_code == 200:
+            gurls = [html_lib.unescape(m2.group(1)).strip()
+                     for chunk in r2.text.split("<item>")[1:6]
+                     for m2 in [re.search(r"<link>(.*?)</link>", chunk, re.S)] if m2]
+            if gurls:
+                return find_real_photo(gurls, max_pages=3)
+    except Exception as e:
+        log.info("news photo search (gnews) skipped: %s", short_reason(e, 80))
     return None
+
+
+def _wiki_photo_cascade(scorer, club):
+    """Wikimedia/Wikipedia real photos: scorer first, then club, then stadium, finally a generic real match photo."""
+    qs = []
+    if scorer:
+        qs += [f"{scorer} footballer", f"{scorer} {club}"]
+    if club:
+        qs += [f"{club} football club", f"{club} stadium"]
+    qs.append("association football match")
+    for q in qs:
+        b = _wiki_real_photo(_fold_ascii(q))
+        if b:
+            return b
+    return None
+
+
+def find_match_photo(m, scorer="", scorer_club=""):
+    """ALWAYS a REAL photograph (never AI): ESPN match photo -> news photo of scorer/teams -> ESPN venue -> Wikimedia."""
+    if not m:
+        return None
+    key = f"{m.get('id')}|{scorer}|{m.get('hs')}-{m.get('as')}"
+    hit = _match_photo_cache.get(key)
+    if hit and time.time() - hit[0] < 2 * 3600:
+        return hit[1]
+    club = scorer_club or ""
+    query = f"{scorer} {club}".strip() if scorer else f"{m.get('home', '')} {m.get('away', '')}".strip()
+    query = _fold_ascii(query)
+    ex = ThreadPoolExecutor(max_workers=3)
+    try:
+        f_espn = ex.submit(_espn_summary_photos, m) if (m.get("id") and m.get("league")) else None
+        f_news = ex.submit(_news_photo_search, query) if query else None
+        f_wiki = ex.submit(_wiki_photo_cascade, scorer, club or m.get("home", ""))
+
+        def _res(f, t=16):
+            try:
+                return f.result(timeout=t) if f else None
+            except Exception:
+                return None
+        espn_pair = _res(f_espn) or (None, None)
+        photo = espn_pair[0] or _res(f_news, 14) or espn_pair[1] or _res(f_wiki, 14)
+    finally:
+        ex.shutdown(wait=False)
+    if photo:
+        _match_photo_cache[key] = (time.time(), photo)
+        for k in list(_match_photo_cache)[:-40]:
+            _match_photo_cache.pop(k, None)
+    else:
+        log.warning("no real photo found for %s vs %s", m.get("home"), m.get("away"))
+    return photo
 
 
 def sport_favorites():
@@ -5661,115 +5839,276 @@ def _scorer_lines(m):
     return ["  |  ".join(parts)]
 
 
+_crest_cache = {}
+
+
+def _fetch_crest(url):
+    """Official club crest (PNG) from ESPN, cached."""
+    if not url:
+        return None
+    if url in _crest_cache:
+        return _crest_cache[url]
+    im = None
+    try:
+        r = requests.get(url, headers=_PHOTO_HEADERS, timeout=6)
+        if r.status_code == 200 and len(r.content) > 300:
+            im = Image.open(io.BytesIO(r.content)).convert("RGBA")
+    except Exception as e:
+        log.info("crest download failed: %s", short_reason(e, 80))
+    _crest_cache[url] = im
+    if len(_crest_cache) > 120:
+        for k in list(_crest_cache)[:40]:
+            _crest_cache.pop(k, None)
+    return im
+
+
+def _smart_cover(img, tw, th):
+    """Cover-crop to tw x th, keeping the busiest / skin-toned region (faces, players) inside the frame."""
+    sw, sh = img.size
+    tr = tw / float(th)
+    k = 8
+    small = img.resize((max(8, sw // k), max(8, sh // k)))
+    gw, gh = small.size
+    edges = small.convert("L").filter(ImageFilter.FIND_EDGES).load()
+    ycc = small.convert("YCbCr").load()
+    col, row = [0.0] * gw, [0.0] * gh
+    for y in range(gh):
+        for x in range(gw):
+            _, cb, cr = ycc[x, y]
+            skin = 1.0 if (77 <= cb <= 127 and 133 <= cr <= 173) else 0.0
+            v = edges[x, y] + 90.0 * skin
+            col[x] += v
+            row[y] += v
+    if sw / float(sh) > tr:                      # too wide -> crop sides
+        cw = int(round(sh * tr))
+        win = max(1, int(round(cw / float(k))))
+        best, best_x = -1.0, 0
+        peak = max(col) or 1.0
+        for x0 in range(0, max(1, gw - win + 1)):
+            s = sum(col[x0:x0 + win])
+            centre = abs((x0 + win / 2.0) - gw / 2.0) / (gw / 2.0)
+            s *= (1.0 - 0.12 * centre)
+            if s > best:
+                best, best_x = s, x0
+        left = max(0, min(sw - cw, best_x * k))
+        img = img.crop((left, 0, left + cw, sh))
+    else:                                        # too tall -> crop top/bottom, prefer the upper part (faces)
+        ch = int(round(sw / tr))
+        win = max(1, int(round(ch / float(k))))
+        best, best_y = -1.0, 0
+        for y0 in range(0, max(1, gh - win + 1)):
+            s = sum(row[y0:y0 + win]) * (1.0 - 0.25 * (y0 / float(max(1, gh - win))))
+            if s > best:
+                best, best_y = s, y0
+        top = max(0, min(sh - ch, best_y * k))
+        img = img.crop((0, top, sw, top + ch))
+    return img.resize((tw, th), Image.LANCZOS)
+
+
+def _sc_status(title):
+    t = (title or "").upper()
+    if "GOAL" in t:
+        return "goal", "ጎል!"
+    if "HALF" in t:
+        return "ht", "እረፍት"
+    if "FULL" in t:
+        return "ft", "ፍጻሜ"
+    if "KICK" in t or "SOON" in t:
+        return "pre", "በቅርቡ ይጀምራል"
+    return "", title or ""
+
+
+def _sc_icon(d, kind, cx, cy, s):
+    """Small vector icon for the status pill (emoji glyphs are not in the card fonts)."""
+    w = (255, 255, 255, 255)
+    g = (0, 135, 81, 255)
+    if kind == "goal":
+        d.ellipse([cx - s, cy - s, cx + s, cy + s], fill=w)
+        pts = [(cx + int(s * 0.42 * math.sin(math.radians(a))), cy - int(s * 0.42 * math.cos(math.radians(a)))) for a in range(0, 360, 72)]
+        d.polygon(pts, fill=g)
+        for a in range(0, 360, 72):
+            x2, y2 = cx + int(s * 0.92 * math.sin(math.radians(a))), cy - int(s * 0.92 * math.cos(math.radians(a)))
+            d.line([(cx + int(s * 0.42 * math.sin(math.radians(a))), cy - int(s * 0.42 * math.cos(math.radians(a)))), (x2, y2)], fill=g, width=2)
+    elif kind == "ht":
+        bw = max(4, s // 2)
+        d.rounded_rectangle([cx - s + 1, cy - s, cx - s + 1 + bw, cy + s], radius=2, fill=w)
+        d.rounded_rectangle([cx + s - 1 - bw, cy - s, cx + s - 1, cy + s], radius=2, fill=w)
+    elif kind == "ft":
+        d.line([(cx - s, cy + s), (cx - s, cy - s)], fill=w, width=3)
+        q = s * 2 // 3
+        for i in range(2):
+            for j in range(2):
+                x0, y0 = cx - s + 3 + i * q, cy - s + j * q
+                d.rectangle([x0, y0, x0 + q - 1, y0 + q - 1], fill=w if (i + j) % 2 == 0 else (255, 255, 255, 110))
+    elif kind == "pre":
+        d.ellipse([cx - s, cy - s, cx + s, cy + s], outline=w, width=3)
+        d.line([(cx, cy), (cx, cy - s + 5)], fill=w, width=3)
+        d.line([(cx, cy), (cx + s - 6, cy)], fill=w, width=3)
+
+
+def _sc_scorer_columns(m):
+    home_g, away_g = [], []
+    for g in (m.get("goals") or []):
+        who = (g.get("player") or "").strip()
+        if not who:
+            continue
+        who = _fold_ascii(who) if False else who
+        if len(who) > 17:
+            who = who.split()[-1]
+        mn = re.sub(r"[^\d+]", "", g.get("min") or "")
+        tag = " (P)" if g.get("pen") else (" (OG)" if g.get("own") else "")
+        item = f"{who} {mn}'{tag}" if mn else f"{who}{tag}"
+        (home_g if g.get("team_id") == m.get("home_id") else away_g).append(item)
+
+    def _cap(lst):
+        return lst[:4] + ([f"+{len(lst) - 4}"] if len(lst) > 4 else [])
+    return _cap(home_g), _cap(away_g)
+
+
 def compose_score_card(title, m, line1="", line2="", bg_bytes=None):
-    if not PIL_OK:
+    """1080x1350 Sekela Sport v6: charcoal base, 8px green bar, real photo in the top ~68% with a cosine fade,
+    crests + big score, scorers split by team, footer identical to compose_card. Needs a REAL photo (never blank)."""
+    if not PIL_OK or not bg_bytes or not m:
         return None
     eth = find_ethiopic_font()
     if not eth:
         return None
+    CHARCOAL, ACCENT = (20, 21, 24), (0, 135, 81)
     try:
         W, H = 1080, 1350
-        th = CARD_THEMES["sport"]
-        has_photo = False
-        if bg_bytes:
-            try:
-                img = Image.open(io.BytesIO(bg_bytes)).convert("RGB")
-                img = _cover_crop_resize(img, W, H)
-                img = ImageEnhance.Contrast(img).enhance(1.07)
-                img = _apply_seamless_gradient(img, start_ratio=0.50, tint=(6, 18, 14), max_alpha=248)
-                has_photo = True
-            except Exception:
-                has_photo = False
-        if not has_photo:
-            img = Image.new("RGB", (W, H), (6, 30, 24))
-            bg_draw = ImageDraw.Draw(img, "RGBA")
-            for y in range(H):
-                k = y / H
-                bg_draw.line([(0, y), (W, y)], fill=(int(6 + 8 * k), int(44 - 22 * k), int(34 - 16 * k)))
-            bg_draw.ellipse([-320, 620, 1400, 1650], outline=(255, 255, 255, 18), width=6)
-            bg_draw.line([(0, 880), (W, 880)], fill=(255, 255, 255, 14), width=4)
-
-        d = ImageDraw.Draw(img, "RGBA")
-        d.rectangle([0, 0, W, 10], fill=th["gold"] + (255,))
-        f_eth = lambda sz: ImageFont.truetype(eth, sz)
         margin = 54
+        f_e = lambda sz: ImageFont.truetype(eth, sz)
 
-        fe_p, fl_p = f_eth(34), _latin_font(32)
-        pw = int(_measure(title, fe_p, fl_p)) + 52
-        d.rounded_rectangle([margin, 38, margin + pw, 98], radius=30, fill=th["gold"] + (250,))
-        _draw_mixed(d, margin + 26, 80, title, fe_p, fl_p, (16, 18, 16, 255))
-        lg_txt = f"{LEAGUE_AM.get(m['league'], m['league_name'])} · {m['league_name']}"
-        fe_l, fl_l = f_eth(28), _latin_font(26)
-        _draw_bold_shadow(d, margin, 142, lg_txt, fe_l, fl_l, (240, 244, 242, 245))
+        canvas = Image.new("RGBA", (W, H), CHARCOAL + (255,))
+        src_im = Image.open(io.BytesIO(bg_bytes)).convert("RGB")
+        photo = _smart_cover(src_im, W, int(H * 0.68))
+        photo = ImageEnhance.Color(photo).enhance(1.10)
+        photo = ImageEnhance.Contrast(photo).enhance(1.06)
+        photo = ImageEnhance.Sharpness(photo).enhance(1.08).convert("RGBA")
+        canvas.paste(photo, (0, 0))
 
-        badge_h = 56
-        badge_y = H - 46 - badge_h
-        scorers = _scorer_lines(m)
-        extra_lines = scorers + ([line1] if (line1 and not scorers) else []) + ([line2] if line2 else [])
+        # smooth cosine fade into #141518 (same curve as compose_card)
+        fade_start, fade_end, max_scrim = int(H * 0.42), int(H * 0.645), 250
+        scrim = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        sp = scrim.load()
+        for y in range(fade_start, H):
+            a = int(max_scrim * (0.5 * (1.0 - math.cos(math.pi * (y - fade_start) / float(fade_end - fade_start))))) if y < fade_end else max_scrim
+            for x in range(W):
+                sp[x, y] = CHARCOAL + (a,)
+        canvas = Image.alpha_composite(canvas, scrim)
+        top_sh = Image.new("RGBA", (W, 180), (0, 0, 0, 0))
+        tp = top_sh.load()
+        for y in range(180):
+            a = int(160 * ((1.0 - y / 180.0) ** 1.5))
+            for x in range(W):
+                tp[x, y] = CHARCOAL + (a,)
+        canvas.paste(top_sh, (0, 0), top_sh)
+        d = ImageDraw.Draw(canvas, "RGBA")
+        d.rectangle([0, 0, W, 8], fill=ACCENT + (255,))
 
-        score_str = f"{m['hs']}  -  {m['as']}"
-        f_sc_e, f_sc_l = f_eth(106), _latin_font(106)
-        sc_w = _measure(score_str, f_sc_e, f_sc_l)
-        col_w = (W - 2 * margin - sc_w - 48) / 2
+        # ---- header: brand pill (as compose_card) + status/league pill
+        brand_am = BRANDS["sport"].get("name_am", "ሰከላ ስፖርት")
+        f_top_e, f_top_l = f_e(26), _latin_font(24)
+        top_tw = int(_measure(brand_am, f_top_e, f_top_l))
+        d.rounded_rectangle([50, 34, 50 + top_tw + 32, 82], radius=12, fill=(16, 18, 22, 185))
+        d.rounded_rectangle([50, 34, 58, 82], radius=4, fill=ACCENT + (255,))
+        _draw_mixed(d, 70, 68, brand_am, f_top_e, f_top_l, (255, 255, 255, 255))
 
-        home_name, away_name = team_am(m["home"]), team_am(m["away"])
-        t_fs = 48
-        for t_fs in range(48, 28, -2):
-            fe_t, fl_t = f_eth(t_fs), _latin_font(t_fs)
-            hl = _wrap(home_name, fe_t, fl_t, col_w)
-            al = _wrap(away_name, fe_t, fl_t, col_w)
-            if len(hl) <= 2 and len(al) <= 2:
+        kind, status_txt = _sc_status(title)
+        league_txt = LEAGUE_AM.get(m.get("league"), m.get("league_name", ""))
+        s_e, s_l = f_e(27), _latin_font(25)
+        l_e, l_l = f_e(24), _latin_font(22)
+        px0 = 50 + top_tw + 32 + 14
+        icon_w = 44 if kind else 0
+        st_w = int(_measure(status_txt, s_e, s_l)) + 36 + icon_w
+        lg_w = int(_measure(league_txt, l_e, l_l)) + 34
+        max_total = W - 50 - px0
+        if st_w + lg_w > max_total:
+            lg_w = max(0, max_total - st_w)
+            league_txt = league_txt if lg_w > 120 else ""
+        d.rounded_rectangle([px0, 34, px0 + st_w + (lg_w if league_txt else 0), 82], radius=12, fill=(16, 18, 22, 185))
+        d.rounded_rectangle([px0, 34, px0 + st_w, 82], radius=12, fill=ACCENT + (255,))
+        if kind:
+            _sc_icon(d, kind, px0 + 28, 58, 12)
+        _draw_mixed(d, px0 + 18 + icon_w, 68, status_txt, s_e, s_l, (255, 255, 255, 255))
+        if league_txt:
+            _draw_mixed(d, px0 + st_w + 16, 66, league_txt, l_e, l_l, (235, 240, 238, 255))
+
+        # ---- scoreboard: crests + score + team names
+        cy, cr = 865, 78
+        for cx, logo in ((235, m.get("home_logo")), (W - 235, m.get("away_logo"))):
+            d.ellipse([cx - cr - 12, cy - cr - 12, cx + cr + 12, cy + cr + 12], fill=(20, 21, 24, 175), outline=(255, 255, 255, 38), width=2)
+            crest = _fetch_crest(logo)
+            if crest:
+                c = crest.copy()
+                c.thumbnail((cr * 2 - 8, cr * 2 - 8), Image.LANCZOS)
+                canvas.paste(c, (cx - c.size[0] // 2, cy - c.size[1] // 2), c)
+            else:
+                nm = (m.get("home") if cx < W / 2 else m.get("away")) or "?"
+                ini = "".join(w[0] for w in _fold_ascii(nm).split()[:2]).upper() or "?"
+                f_i = _latin_font(64)
+                d.text((cx, cy + 22), ini, font=f_i, fill=(255, 255, 255, 235), anchor="ms")
+        d = ImageDraw.Draw(canvas, "RGBA")
+
+        f_sc_e, f_sc_l = f_e(150), _latin_font(150)
+        hs, as_ = str(m.get("hs", 0)), str(m.get("as", 0))
+        wh, wa = _measure(hs, f_sc_e, f_sc_l), _measure(as_, f_sc_e, f_sc_l)
+        gap, dash_w = 34, 44
+        total = wh + gap + dash_w + gap + wa
+        sx = (W - total) / 2.0
+        base = cy + 54
+        _draw_bold_shadow(d, sx, base, hs, f_sc_e, f_sc_l, (255, 255, 255, 255))
+        d.rounded_rectangle([sx + wh + gap, base - 56, sx + wh + gap + dash_w, base - 46], radius=5, fill=ACCENT + (255,))
+        _draw_bold_shadow(d, sx + wh + gap + dash_w + gap, base, as_, f_sc_e, f_sc_l, (255, 255, 255, 255))
+
+        col_w = 400
+        names = (team_am(m.get("home", "")), team_am(m.get("away", "")))
+        for fs in range(42, 26, -2):
+            fe_t, fl_t = f_e(fs), _latin_font(fs)
+            wr = [_wrap(n, fe_t, fl_t, col_w) for n in names]
+            if all(len(x) <= 2 for x in wr):
                 break
+        wr = [_wrap(n, fe_t, fl_t, col_w)[:2] for n in names]
+        for cx, lines in ((235, wr[0]), (W - 235, wr[1])):
+            for i, ln in enumerate(lines):
+                lw = _measure(ln, fe_t, fl_t)
+                _draw_bold_shadow(d, cx - lw / 2.0, cy + cr + 62 + i * (fs + 8), ln, fe_t, fl_t, (255, 255, 255, 255))
 
-        fe_t, fl_t = f_eth(t_fs), _latin_font(t_fs)
-        hl = _wrap(home_name, fe_t, fl_t, col_w)[:2]
-        al = _wrap(away_name, fe_t, fl_t, col_w)[:2]
+        # ---- scorers, split by team (home left / away right)
+        hg, ag = _sc_scorer_columns(m)
+        n_rows = max(len(hg), len(ag), 1)
+        y0 = 1118 if n_rows >= 4 else 1138
+        step_y = 34 if n_rows >= 4 else 40
+        fs_s = 26 if n_rows >= 4 else 30
+        fe_s, fl_s = f_e(fs_s), _latin_font(fs_s)
+        if hg or ag:
+            for i, t in enumerate(hg):
+                yy = y0 + i * step_y
+                d.ellipse([margin, yy - 18, margin + 12, yy - 6], fill=ACCENT + (255,))
+                _draw_mixed(d, margin + 24, yy, t, fe_s, fl_s, (232, 238, 236, 255))
+            for i, t in enumerate(ag):
+                yy = y0 + i * step_y
+                tw = _measure(t, fe_s, fl_s)
+                d.ellipse([W - margin - 12, yy - 18, W - margin, yy - 6], fill=ACCENT + (255,))
+                _draw_mixed(d, W - margin - 24 - tw, yy, t, fe_s, fl_s, (232, 238, 236, 255))
+        else:
+            for i, t in enumerate([x for x in (line1, line2) if x][:2]):
+                tw = _measure(t, fe_s, fl_s)
+                _draw_mixed(d, (W - tw) / 2.0, y0 + i * 44, t, fe_s, fl_s, (232, 238, 236, 255))
 
-        extra_h = len(extra_lines) * 44
-        box_h = 190 + extra_h
-        box_y1 = badge_y - 28
-        box_y0 = box_y1 - box_h
-        d.rounded_rectangle([margin, box_y0, W - margin, box_y1], radius=24,
-                            fill=(8, 22, 18, 215), outline=th["gold"] + (180,), width=2)
-
-        sc_x = (W - sc_w) / 2
-        _draw_bold_shadow(d, sc_x, box_y0 + 122, score_str, f_sc_e, f_sc_l, th["gold"] + (255,))
-
-        left_cx = margin + 16 + col_w / 2
-        for idx, ln in enumerate(hl):
-            lw = _measure(ln, fe_t, fl_t)
-            y_ln = box_y0 + (78 if len(hl) == 2 else 98) + idx * (t_fs + 10)
-            _draw_bold_shadow(d, left_cx - lw / 2, y_ln, ln, fe_t, fl_t, (255, 252, 245, 255))
-
-        right_cx = W - margin - 16 - col_w / 2
-        for idx, ln in enumerate(al):
-            lw = _measure(ln, fe_t, fl_t)
-            y_ln = box_y0 + (78 if len(al) == 2 else 98) + idx * (t_fs + 10)
-            _draw_bold_shadow(d, right_cx - lw / 2, y_ln, ln, fe_t, fl_t, (255, 252, 245, 255))
-
-        if extra_lines:
-            d.line([(margin + 40, box_y0 + 152), (W - margin - 40, box_y0 + 152)], fill=(255, 255, 255, 45), width=2)
-            ey = box_y0 + 196
-            for el in extra_lines[:2]:
-                s_fs = 30
-                fe_s, fl_s = f_eth(s_fs), _latin_font(s_fs)
-                while _measure(el, fe_s, fl_s) > W - 2 * margin - 60 and s_fs > 20:
-                    s_fs -= 2
-                    fe_s, fl_s = f_eth(s_fs), _latin_font(s_fs)
-                ew = _measure(el, fe_s, fl_s)
-                _draw_mixed(d, (W - ew) / 2, ey, el, fe_s, fl_s, (220, 248, 234, 255))
-                ey += 38
-
-        b_eth, b_lat = f_eth(30), _latin_font(28)
-        text = BRANDS["sport"]["badge"]
-        bw = int(_measure(text, b_eth, b_lat)) + 44
-        d.rounded_rectangle([margin, badge_y, margin + bw, badge_y + badge_h], radius=28,
-                            fill=th["main"] + (248,), outline=th["gold"] + (255,), width=2)
-        _draw_mixed(d, margin + 22, badge_y + 39, text, b_eth, b_lat, (255, 255, 255, 255))
-        _draw_social_footer(d, W - margin, badge_y + badge_h // 2, BRANDS["sport"].get("tg_handle", "@SekelaSportET"))
+        # ---- footer (identical to compose_card)
+        handle = BRANDS["sport"].get("tg_handle", "@SekelaSportET")
+        f_foot_lat, f_foot_eth = _latin_font(22), f_e(24)
+        d.ellipse([margin, H - 54, margin + 28, H - 26], fill=(42, 171, 238, 255))
+        d.polygon([(margin + 6, H - 40), (margin + 21, H - 47), (margin + 17, H - 33), (margin + 12, H - 38)], fill=(255, 255, 255, 255))
+        d.ellipse([margin + 36, H - 54, margin + 64, H - 26], fill=(24, 119, 242, 255))
+        d.text((margin + 46, H - 51), "f", font=_latin_font(21), fill=(255, 255, 255, 255))
+        d.text((margin + 76, H - 51), handle, font=f_foot_lat, fill=(195, 202, 215, 255))
+        rw = int(_measure(brand_am, f_foot_eth, f_foot_lat))
+        _draw_mixed(d, W - margin - rw, H - 31, brand_am, f_foot_eth, f_foot_lat, (195, 202, 215, 255))
 
         out = io.BytesIO()
-        img.save(out, "JPEG", quality=92)
+        canvas.convert("RGB").save(out, "JPEG", quality=92, optimize=True)
         return out.getvalue()
     except Exception as e:
         log.warning("score card failed: %s", e)
@@ -5808,7 +6147,8 @@ def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", l
     tags = " ".join(build_tags("sport", (LEAGUE_TAGS.get(m["league"], "") + " " + tags_extra).strip(), headline)) if m else \
         " ".join(build_tags("sport", tags_extra, headline))
     post = f"🔴 {headline}\n\n{body}\n\n{brand_footer('sport')}\n\n{tags}"
-    bg = find_match_photo(m) if (card_title and m and kind in ("ft", "ht", "goal")) else None
+    _sc_who, _sc_club = _latest_scorer(m) if m else ("", "")
+    bg = find_match_photo(m, scorer=_sc_who, scorer_club=_sc_club) if (card_title and m and kind in ("ft", "ht", "goal", "pre")) else None
     card = compose_score_card(card_title, m, line1, line2, bg_bytes=bg) if (card_title and m) else None
     d = {"post": post, "headline": headline, "image": card, "card": bool(card), "sources": [("ESPN", "https://www.espn.com/soccer/")],
          "brand": "sport", "pkg": {}, "facts": "", "bg": bg, "real": bool(bg), "unverified": False, "fixed": True,
