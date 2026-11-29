@@ -674,9 +674,7 @@ def _gemini_call(model, payload, retries=3, timeout=GEMINI_TIMEOUT):
                     return r.json()
                 if r.status_code == 429 and len(keys) > 1:
                     break
-                if r.status_code == 429:
-                    break
-                if r.status_code in (500, 502, 503, 504) and attempt < retries:
+                if r.status_code in (429, 500, 502, 503, 504) and attempt < retries:
                     time.sleep(2 * attempt)
                     continue
                 break
@@ -788,9 +786,6 @@ def gemini_generate(contents, system=None, grounding=False, temperature=0.8, max
             log.warning("Gemini model failed: %s", e)
             if "HTTP 404" in str(e):
                 _gm_bad.add(model)
-            elif "HTTP 429" in str(e):
-                _gm_cooldown_until = time.time() + 300
-                break
     if grounding and last_err and "HTTP 400" in str(last_err):
         payload.pop("tools", None)
         for model in gemini_active_models():
@@ -1045,6 +1040,7 @@ _llm_cooldowns = {}
 
 
 NEWS_GEMINI_FIRST = os.environ.get("NEWS_GEMINI_FIRST", "1").strip() != "0"
+_gm_dead_until = 0.0
 
 
 def llm_write(user_text, history=None, system=None, allow_gemini=True, max_tokens=1800, temperature=0.8,
@@ -1056,7 +1052,8 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
         messages.append({"role": "assistant" if role == "model" else "user", "content": txt})
     messages.append({"role": "user", "content": user_text})
     # Amharic writing: Gemini is far stronger in Amharic than GPT-4o-mini / Llama / gpt-oss, so it goes first.
-    if gemini_first and NEWS_GEMINI_FIRST and allow_gemini and GEMINI_API_KEY:
+    global _gm_dead_until
+    if gemini_first and NEWS_GEMINI_FIRST and allow_gemini and GEMINI_API_KEY and time.time() >= _gm_dead_until:
         try:
             _g_contents = [{"role": r, "parts": [{"text": t}]} for r, t in (history or [])]
             _g_contents.append({"role": "user", "parts": [{"text": user_text}]})
@@ -1066,33 +1063,9 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                 log.info("written by Gemini %s (first choice for Amharic)", g_model)
                 return clean_md(g_text), f"gemini:{g_model}"
         except Exception as e:
+            if "401" in str(e) or "API key not valid" in str(e) or "403" in str(e):
+                _gm_dead_until = time.time() + 1800
             log.warning("Gemini-first failed, using fallback chain: %s", short_reason(e, 100))
-    _now_ts = time.time()
-    _cf_acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
-    _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
-    if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
-        _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
-        for _cfm in ("@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/openai/gpt-oss-120b"):
-            try:
-                r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
-                                  json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
-                                  timeout=35)
-                if r.status_code == 200:
-                    txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-                    if txt.strip():
-                        log.info("written by Cloudflare Workers AI %s", _cfm)
-                        return clean_md(txt.strip()), f"cloudflare:{_cfm}"
-                else:
-                    log.warning("Cloudflare AI (%s) HTTP %s: %s", _cfm, r.status_code, (r.text or "")[:120])
-                    if r.status_code in (401, 403):
-                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 3600
-                        break
-                    if r.status_code == 429:
-                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 120
-                        break
-            except Exception as e:
-                log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
-
     if GITHUB_AI_TOKEN and time.time() >= _llm_cooldowns.get("GITHUB_AI_TOKEN", 0):
         for gh_url, gh_model in (
             ("https://models.github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
@@ -1120,6 +1093,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                     break
             except Exception as e:
                 log.warning("GitHub Models (%s) failed: %s", gh_model, short_reason(e, 70))
+    _now_ts = time.time()
     if GROQ_API_KEY:
         groq_keys = [k.strip() for k in GROQ_API_KEY.split(",") if k.strip()]
         groq_cands = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
@@ -1181,6 +1155,31 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                         break
             except Exception as e:
                 log.warning("%s (%s) failed: %s", _env_k, _em, short_reason(e, 70))
+
+    _cf_acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
+        _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
+        for _cfm in ("@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/openai/gpt-oss-120b"):
+            try:
+                r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
+                                  json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
+                                  timeout=35)
+                if r.status_code == 200:
+                    txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                    if txt.strip():
+                        log.info("written by Cloudflare Workers AI %s", _cfm)
+                        return clean_md(txt.strip()), f"cloudflare:{_cfm}"
+                else:
+                    log.warning("Cloudflare AI (%s) HTTP %s: %s", _cfm, r.status_code, (r.text or "")[:120])
+                    if r.status_code in (401, 403):
+                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 3600
+                        break
+                    if r.status_code == 429:
+                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 120
+                        break
+            except Exception as e:
+                log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
 
     text, model = openrouter_chat(messages, max_tokens=max_tokens, temperature=temperature, models=models)
     if text:
@@ -1751,6 +1750,53 @@ def scan_stories(focus, hours=24, n=4, feeds=""):
         return parse_story_lines(text), sources
     except Exception as e:
         log.warning("story scan failed: %s", e)
+        return [], []
+
+
+TREND_SCAN_MIN = int(os.environ.get("TREND_SCAN_MIN", "40"))
+_trend_last = {"media": 0.0, "sport": 0.0}
+TREND_FOCUS = {
+    "media": ("what Ethiopians and the world are searching and watching on TikTok, YouTube, X (Twitter), Instagram, Facebook and Telegram TODAY: "
+              "awards and events happening now (with winners per category), viral videos, songs, remixes, challenges, memes, creators, "
+              "Ethiopia-related trends first, then global trends and new AI/tech launches people are testing"),
+    "sport": ("football on social platforms and live-score sites TODAY: latest results and goalscorers (Premier League, Champions League, La Liga, "
+              "Serie A, Bundesliga, Walias/Ethiopian league), updated league tables with points, OFFICIAL or confirmed transfers only, "
+              "and what Ethiopian fans (Arsenal/Man United/Chelsea/Liverpool communities) are reacting to on X, TikTok and Instagram"),
+}
+TREND_PROMPT = (
+    "Current Addis Ababa date/time: {now_eat} (UTC: {now_utc}).\n"
+    "You are the ORIGINAL-NEWS desk of an Ethiopian media brand. News outlets are NOT the only source: find what people are talking about "
+    "RIGHT NOW on social platforms and turn it into news that outlets may not have written yet.\n"
+    "Search the web now for the last {hours} hours: {focus}\n"
+    "Look for: (a) events happening today that people search for - e.g. an awards night: who won in each category; (b) trending videos, songs, "
+    "remixes, challenges and creators; (c) viral debates and reactions; (d) results, tables and confirmed transfers in football.\n"
+    "RULES: every item MUST contain concrete facts found in the search results (names, categories, scores, points, numbers, dates) - NEVER invent. "
+    "If results exist (winners, scores, rankings) put the key results in the summary. Ethiopian audience first. "
+    "No hate or ethnic/religious conflict, no gossip about private people, no unconfirmed rumours.\n"
+    "Return {n} items, ONE per line, in EXACTLY this format (English):\n"
+    "STORY|<importance 1-10>|<headline, max 14 words>|<platform and source names, comma separated>|<two sentences with the key facts and results>\n"
+    "Importance 8-10 = happening today and widely searched."
+)
+
+
+def social_trend_scan(brand="media", n=5):
+    """Grounded Gemini search for social-platform trends -> original stories (origin='social')."""
+    prompt = (TREND_PROMPT.replace("{now_eat}", addis_now().strftime("%Y-%m-%d %H:%M"))
+              .replace("{now_utc}", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"))
+              .replace("{hours}", "24").replace("{n}", str(n)).replace("{focus}", TREND_FOCUS.get(brand, TREND_FOCUS["media"])))
+    try:
+        text, sources, _ = gemini_generate(
+            [{"role": "user", "parts": [{"text": prompt}]}],
+            system="You are a precise social-media trend researcher. Use only facts found in search results. Follow the output format strictly.",
+            grounding=True, temperature=0.3, max_tokens=4096)
+        found = parse_story_lines(text)
+        for s in found:
+            s["origin"] = "social"
+            s["importance"] = min(10, int(s.get("importance", 6)) + 1)
+        log.info("social trend scan (%s): %d stories", brand, len(found))
+        return found, sources
+    except Exception as e:
+        log.warning("social trend scan failed (%s): %s", brand, short_reason(e, 100))
         return [], []
 
 
@@ -4584,20 +4630,23 @@ def pick_story(fresh, brand, desk=None, strict=False):
         blob = f"{st.get('outlets', '')} {st.get('title', '')} {st.get('summary', '')}".lower()
         return any(k in blob for k in _ETH_SIGNALS) or str(st.get("outlets", "")).lower().startswith("tg@")
 
+    _last_social = bool(recent_picks[brand]) and recent_picks[brand][-1].get("src") == "social"
+
     def rank(st):
         outlet, topic = info(st)
         learned = -wmap.get(topic, 1.0)
         eth_pri = 0 if _is_eth(st) else 1
+        soc = 0 if (st.get("origin") == "social" and not _last_social) else 1
         if brand != "media":
-            return (eth_pri, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
+            return (soc, eth_pri, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
         tier = 0 if topic == desk else (1 if topic in PRIORITY_TOPICS else (2 if topic in ("other", "politics") else 3))
-        return (eth_pri, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
+        return (soc, eth_pri, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
 
     chosen = sorted(pool, key=rank)[0]
     outlet, topic = info(chosen)
     recent_outlets[brand].append(outlet)
     del recent_outlets[brand][:-6]
-    recent_picks[brand].append({"outlet": outlet, "topic": topic})
+    recent_picks[brand].append({"outlet": outlet, "topic": topic, "src": chosen.get("origin") or ""})
     del recent_picks[brand][:-8]
     log.info("picked %s story: outlet=%s topic=%s (desk=%s)", brand, outlet, topic, desk)
     return chosen
@@ -4824,6 +4873,8 @@ _SP_POST_SYSTEM = (
     "- body: 2-4 short lines, max 70 words: who won, score, goal scorers/minutes, points meaning. Do not list the standings table.\n"
     "- End with one short fan question. Western digits with spaces: '2 ለ 1'. Return ONLY JSON with keys: headline, body."
 )
+_SP_RUMOR_RE = re.compile(r"rumou?rs?|gossip|linked (?:with|to)|eyeing|eyes move|monitoring|considering a move|could (?:sign|join|move)|"
+                          r"reportedly interested|ወሬ|ተጠርጥሯል", re.I)
 _sport_posted_keys = set()
 
 
@@ -5059,7 +5110,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         return "busy"
     try:
         _last_ai_error["hunt"] = ""
-        if not (GEMINI_API_KEY or OPENROUTER_API_KEY or GITHUB_AI_TOKEN or GROQ_API_KEY or os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()):
+        if not (GEMINI_API_KEY or OPENROUTER_API_KEY or GITHUB_AI_TOKEN or GROQ_API_KEY):
             return "nokey"
         today = addis_now().strftime("%Y-%m-%d")
         daily = hunt_daily[brand]
@@ -5134,13 +5185,15 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                 st_txt = f"{it.get('title', '')} {it.get('summary', '')}".lower()
                 if any(w in st_txt for w in _sport_skip) and not any(t in st_txt for t in _eth_terms):
                     return False
-                _cls = classify_sport_story(it, allow_transfers=False)
+                _cls = classify_sport_story(it, allow_transfers=True)
                 tp = classify_sport_topic(st_txt)
+                if tp == "transfers" and _SP_RUMOR_RE.search(st_txt):
+                    return False  # confirmed transfers are posted; rumours are not
                 if not _cls["keep"]:
                     # Headlines from football feeds rarely contain "beat/won/goal"; accept big-league / Ethiopian football news anyway.
-                    if _cls.get("reason") != "not match/Ethiopian sport" or tp not in ("premier", "champions", "ethiopian_football"):
+                    if _cls.get("reason") != "not match/Ethiopian sport" or tp not in ("premier", "champions", "ethiopian_football", "transfers"):
                         return False
-                if tp in ("premier", "champions", "ethiopian_football"):
+                if tp in ("premier", "champions", "ethiopian_football", "transfers"):
                     return True
                 if tp in ("athletics", "boxing"):
                     return any(t in st_txt for t in _eth_terms)
@@ -5155,6 +5208,13 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
             stories, scan_sources = scan_stories(focus, hours=24, n=10, feeds=feeds_txt)
         else:
             stories, scan_sources = [], []
+        # Original-news desk: social-platform trends are scanned on their own schedule, NOT only when outlet feeds run dry
+        if manual or time.time() - _trend_last[brand] >= TREND_SCAN_MIN * 60:
+            _trend_last[brand] = time.time()
+            _t_stories, _t_sources = social_trend_scan(brand)
+            if _t_stories:
+                stories = list(stories) + _t_stories
+                scan_sources = list(scan_sources or []) + list(_t_sources or [])
         combined = [s for s in (list(stories) + feed_stories)
                     if safety_gate_check(f"{s.get('title','')} {s.get('summary','')}")
                     and (brand == "media" or _sport_allowed(s))
@@ -5264,6 +5324,18 @@ _hunt_fail_streak = {"media": 0, "sport": 0}
 _hunt_last_alert = {"media": 0.0, "sport": 0.0}
 
 
+def _key_advice():
+    gm, orr = _last_ai_error.get("gm", ""), _last_ai_error.get("or", "")
+    tips = []
+    if "401" in gm or "API key not valid" in gm:
+        tips.append("🔑 GEMINI_API_KEY ልክ አይደለም (401) — aistudio.google.com/apikey ላይ አዲስ ቁልፍ ፍጠርና Render ላይ ቀይር (ያለ ክፍተት/ትዕምርተ ጥቅስ)")
+    elif "429" in gm:
+        tips.append("⏳ Gemini ኮታ አልቋል (429) — ሌላ ቁልፍ ጨምር (GEMINI_API_KEYS በኮማ) ወይም ጠብቅ")
+    if "429" in orr:
+        tips.append("💳 OpenRouter የቀን ገደብ አልቋል (429) — openrouter.ai ላይ credits ጨምር፣ NEWS_WRITER_MODELS ውስጥ ':free' ሞዴል አለመኖሩን አረጋግጥ")
+    return ("\n" + "\n".join(tips)) if tips else ""
+
+
 def _hunt_health(brand, status):
     """Alert the owner (max once per 3h per brand) after 4 consecutive failed hunts."""
     if status == "failed":
@@ -5274,7 +5346,7 @@ def _hunt_health(brand, status):
         _hunt_last_alert[brand] = time.time()
         try:
             bot.send_message(OWNER_ID, f"⚠️ ሄኖክ፣ {brand_label(brand)} ዜና ፈላጊ {_hunt_fail_streak[brand]} ጊዜ ተከታትሎ አልተሳካም።"
-                             + (_ai_error_hint() or "\n🔍 ምክንያት: ድራፍት አልተዘጋጀም (Render ሎግ ተመልከት)") + "\n\n/ai_status ብለህ ሁኔታውን ተመልከት።")
+                             + (_ai_error_hint() or "\n🔍 ምክንያት: ድራፍት አልተዘጋጀም (Render ሎግ ተመልከት)") + _key_advice() + "\n\n/ai_status ብለህ ሁኔታውን ተመልከት።")
         except Exception as e:
             log.warning("hunt alert failed: %s", e)
 
@@ -5295,7 +5367,7 @@ def hunter_loop(brand):
                 _hunt_health(brand, st)
         except Exception as e:
             log.error("hunter loop error (%s): %s", brand, e)
-        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "15" if brand == "media" else "20"))) * 60)
+        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "2" if brand == "media" else "10"))) * 60)
         time.sleep(max(60, _sec))
 
 
@@ -5306,7 +5378,7 @@ def start_hunter():
     if os.environ.get("HUNTER_SPORT_ENABLED", "1") != "0":
         threading.Thread(target=hunter_loop, args=("sport",), daemon=True, name="hunter-sport").start()
     log.info("Hunters started (media every %s min, sport every %s min, quiet %s)",
-             os.environ.get("HUNT_INTERVAL_MIN", "15"), os.environ.get("HUNT_SPORT_INTERVAL_MIN", "20"),
+             os.environ.get("HUNT_INTERVAL_MIN", "10"), os.environ.get("HUNT_SPORT_INTERVAL_MIN", "15"),
              os.environ.get("HUNT_QUIET", "23-6") or "off")
 
 
@@ -5794,6 +5866,27 @@ def format_standings_post(league="eng.1", top=10):
     return "\n".join(lines), f"የ{lg_am} የደረጃ ሰንጠረዥ"
 
 
+_standings_sent = set()
+
+
+def _maybe_push_standings(lg, matches):
+    """After ALL of today's matches in a league are finished, offer the updated points table once per day."""
+    day = addis_now().strftime("%Y-%m-%d")
+    if (lg, day) in _standings_sent or not matches:
+        return
+    if not all(x["state"] == "post" for x in matches) or not any(notable_match(x) for x in matches):
+        return
+    res = format_standings_post(lg, top=10)
+    if not res:
+        return
+    _standings_sent.add((lg, day))
+    post, headline = res
+    d = {"post": post, "headline": headline, "image": None, "card": False, "sources": [("ESPN", "https://www.espn.com/soccer/")],
+         "brand": "sport", "pkg": {}, "facts": "", "bg": None, "real": False, "unverified": False, "fixed": True,
+         "text_only": True, "topic": "standings"}
+    present_draft(OWNER_ID, "", d, f"📊 የ{LEAGUE_AM.get(lg, lg)} አዲስ የደረጃ ሰንጠረዥ ዝግጁ ነው")
+
+
 def sport_engine_tick():
     now = datetime.now(timezone.utc)
     eat = addis_now()
@@ -5806,7 +5899,8 @@ def sport_engine_tick():
     live_leagues = {m["league"] for m in sched
                     if now - timedelta(hours=3, minutes=15) <= m["kickoff"] <= now + timedelta(minutes=40)}
     for lg in live_leagues:
-        for m in espn_scoreboard(lg):
+        _ms = espn_scoreboard(lg)
+        for m in _ms:
             st = _sport_state.get(m["id"])
             if st is None:
                 _sport_state[m["id"]] = {"hs": m["hs"], "as": m["as"], "goals": len(m["goals"]), "pre": m["state"] != "pre",
@@ -5849,6 +5943,10 @@ def sport_engine_tick():
                         f"🏆 {LEAGUE_AM.get(m['league'], m['league_name'])}" + (f"\n\n{gl}" if gl else ""))
                 push_sport_alert("ft", m, f"የጨዋታ ፍጻሜ፡ {team_am(m['home'])} {m['hs']}-{m['as']} {team_am(m['away'])}", body,
                                  "FULL TIME", tags_extra="#FullTime #ውጤት #እግርኳስ")
+        try:
+            _maybe_push_standings(lg, _ms)
+        except Exception as _se:
+            log.info("standings push skipped: %s", short_reason(_se, 100))
     if len(_sport_state) > 400:
         for k in list(_sport_state)[:200]:
             _sport_state.pop(k, None)
@@ -5861,7 +5959,7 @@ def sport_engine_loop():
             sport_engine_tick()
         except Exception as e:
             log.warning("sport engine error: %s", e)
-        time.sleep(max(30, int(os.environ.get("SPORT_POLL_SEC", "75"))))
+        time.sleep(max(20, int(os.environ.get("SPORT_POLL_SEC", "30"))))
 
 
 # ---- 60-second highlight clips -> video drafts ---------------------------------------------------------------------
@@ -8465,7 +8563,16 @@ def _engine_status_lines():
     lines = ["🧠 ራስ-ትምህርት:", f"  ✅ {n_rules} ህጎች · {n_ev} ውሳኔዎች · {n_pend} በመጠባበቅ ላይ", "⚽ Sport Engine:"]
     try:
         ms = refresh_schedule()
-        lines.append(f"  ✅ ESPN ተገናኝቷል — {len(ms)} ጨዋታዎች" if ms else "  ⚠️ ESPN ጨዋታ አላመጣም")
+        if ms:
+            lines.append(f"  ✅ ESPN ተገናኝቷል — {len(ms)} ጨዋታዎች")
+        else:
+            try:
+                _pr = requests.get("https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard", headers=_UA, timeout=(5, 10))
+                _n = len(_pr.json().get("events", [])) if _pr.status_code == 200 else 0
+                lines.append(f"  ⚠️ ESPN ጨዋታ አላመጣም — HTTP {_pr.status_code}, የ eng.1 ጨዋታዎች: {_n}"
+                             + (" (ዛሬ ጨዋታ ላይኖር ይችላል)" if _pr.status_code == 200 else " (Render IP ታግዶ ሊሆን ይችላል)"))
+            except Exception as _pe:
+                lines.append(f"  ⚠️ ESPN ጨዋታ አላመጣም — {short_reason(_pe, 90)}")
     except Exception as e:
         lines.append(f"  ❌ ESPN: {short_reason(e, 100)}")
     return lines
