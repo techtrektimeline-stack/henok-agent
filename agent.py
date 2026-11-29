@@ -5307,6 +5307,10 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
             return "failed"
         hdr = HUNT_HEADERS["coffee"] if segment == "coffee" else HUNT_HEADERS[brand]
         present_draft(OWNER_ID, "ሰበር ዜና", d, hdr, start)
+        try:
+            _offer_news_video(story, topic, brand)
+        except Exception as _ve:
+            log.info("news video offer skipped: %s", short_reason(_ve, 100))
         daily["count"] += 1
         bot_stats["breaking"] += 1
         offer_log.append((time.time(), brand))
@@ -5466,19 +5470,33 @@ def fetch_besoccer_items(max_items=8):
     return out
 
 
+_ESPN_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*", "Accept-Language": "en-US,en;q=0.9",
+    "Origin": "https://www.espn.com", "Referer": "https://www.espn.com/",
+}
+_ESPN_HOSTS = ("https://site.api.espn.com", "https://site.web.api.espn.com", "https://cdn.espn.com/core")
+_espn_last = {"status": "", "host": ""}
+
+
+def _espn_get(path, params=None, timeout=(5, 12)):
+    """GET an ESPN JSON endpoint; tries browser headers on each host. Returns Response(200) or None."""
+    for host in _ESPN_HOSTS[:2]:
+        try:
+            resp = requests.get(host + path, params=params, headers=_ESPN_HEADERS, timeout=timeout)
+            _espn_last.update(status=str(resp.status_code), host=host)
+            if resp.status_code == 200:
+                return resp
+            log.warning("ESPN %s -> HTTP %s", host + path, resp.status_code)
+        except requests.RequestException as e:
+            _espn_last.update(status=short_reason(e, 60), host=host)
+            log.warning("ESPN %s failed: %s", host + path, short_reason(e, 80))
+    return None
+
+
 def espn_scoreboard(league, dates=None):
     try:
-        r = None
-        for attempt in (1, 2):
-            try:
-                resp = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/scoreboard",
-                                    params={"dates": dates} if dates else None, headers=_UA, timeout=(5, 12))
-                if resp.status_code == 200:
-                    r = resp
-                    break
-            except requests.RequestException as e:
-                log.info("ESPN %s attempt %d failed: %s", league, attempt, short_reason(e, 80))
-            time.sleep(1)
+        r = _espn_get(f"/apis/site/v2/sports/soccer/{league}/scoreboard", {"dates": dates} if dates else None)
         if r is None:
             return []
         out = []
@@ -5825,9 +5843,8 @@ def _safe_int(val, default=0):
 
 def espn_standings(league="eng.1", top=10):
     try:
-        r = requests.get(f"https://site.api.espn.com/apis/v2/sports/soccer/{league}/standings",
-                         headers=_PHOTO_HEADERS, timeout=(5, 15))
-        if r.status_code == 200:
+        r = _espn_get(f"/apis/v2/sports/soccer/{league}/standings", timeout=(5, 15))
+        if r is not None and r.status_code == 200:
             js = r.json()
             groups = js.get("children") or [js]
             rows = []
@@ -6132,6 +6149,232 @@ def prepare_video_draft(url, source_name="", chat_id=None):
             shutil.rmtree(workdir, ignore_errors=True)
 
 
+# ---- News video: find a fresh YouTube clip for a story, let Gemini pick the segment, cut + brand it ------------------
+NEWS_VIDEO_MAX_SEC = int(os.environ.get("NEWS_VIDEO_MAX_SEC", "60"))
+NEWS_VIDEO_OFFER = os.environ.get("NEWS_VIDEO_OFFER", "1") != "0"      # button under important drafts
+NEWS_VIDEO_AUTO = os.environ.get("NEWS_VIDEO_AUTO", "0") == "1"       # prepare automatically (uses more Gemini quota)
+_nv_topics = {}
+NEWS_CLIP_PROMPT = (
+    "You are a news video editor. Story: {topic}\n"
+    "Watch this video and choose the ONE best segment (15-{max} seconds) that shows or explains THIS story, starting on a complete "
+    "sentence and ending on a complete thought. If the video does not contain this story, return [].\n"
+    "Return ONLY a JSON array (no markdown) with at most one object with keys: \"start\" (MM:SS), \"end\" (MM:SS), "
+    "\"title\" (max 70 chars), \"description\" (1-2 short lines), \"hashtags\" (3-5), \"score\" (1-10)."
+)
+_NV_BAD_TITLE = ("full match", "podcast", "live stream", "livestream", "24/7", "compilation", "reaction", "full episode")
+
+
+def search_news_videos(query, n=8, max_age_days=7, max_len=900):
+    """YouTube search -> fresh, relevant, reasonably short candidates (best first)."""
+    import yt_dlp
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True,
+                           "socket_timeout": 20}) as y:
+        res = y.extract_info(f"ytsearch{n}:{query[:120]}", download=False)
+    qk = story_keys(query)
+    cands = []
+    for e in (res or {}).get("entries") or []:
+        if not e or not e.get("id"):
+            continue
+        title = e.get("title") or ""
+        dur = int(e.get("duration") or 0)
+        if (dur and (dur < 10 or dur > max_len)) or any(b in title.lower() for b in _NV_BAD_TITLE):
+            continue
+        cands.append({"url": f"https://www.youtube.com/watch?v={e['id']}", "title": title,
+                      "channel": e.get("channel") or e.get("uploader") or "", "duration": dur,
+                      "score": len(qk & story_keys(title)), "desc": ""})
+    cands.sort(key=lambda c: -c["score"])
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).strftime("%Y%m%d")
+    good = []
+    for c in cands[:5]:
+        if c["score"] < 1:
+            continue
+        try:
+            info = yt_video_info(c["url"])
+        except Exception:
+            continue
+        ud = str(info.get("upload_date") or "")
+        dur = int(info.get("duration") or c["duration"] or 0)
+        if (ud and ud < cutoff) or dur > max_len:
+            continue
+        c.update(duration=dur, channel=info.get("channel") or info.get("uploader") or c["channel"],
+                 desc=(info.get("description") or "")[:500], title=info.get("title") or c["title"])
+        good.append(c)
+    return good
+
+
+def _pick_news_segment(url, topic, max_sec):
+    try:
+        raw = multimodal_generate([{"text": NEWS_CLIP_PROMPT.replace("{topic}", topic[:300]).replace("{max}", str(max_sec - 5))},
+                                   {"fileData": {"fileUri": url}}], temperature=0.2, max_tokens=4000, thinking_budget=512)
+        clips = parse_clips(raw, max_clips=1)
+    except Exception as e:
+        log.warning("news segment pick failed: %s", short_reason(e, 120))
+        return None
+    if not clips:
+        return None
+    s, e = clips[0]["start"], clips[0]["end"]
+    return s, min(e, s + max_sec)
+
+
+def download_youtube_range(url, outdir, start, end, ffmpeg=None):
+    """Download only [start,end]. Returns (path, err, ranged)."""
+    try:
+        import yt_dlp
+        from yt_dlp.utils import download_range_func
+    except Exception:
+        return None, "yt-dlp አልተጫነም", False
+    opts = {"outtmpl": os.path.join(outdir, "src.%(ext)s"), "format": "best[height<=720][ext=mp4]/best[height<=720]/best",
+            "quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 30, "max_filesize": 250 * 1024 * 1024,
+            "download_ranges": download_range_func(None, [(float(start), float(end))]), "force_keyframes_at_cuts": True}
+    if ffmpeg:
+        opts["ffmpeg_location"] = ffmpeg
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(url, download=True)
+            path = y.prepare_filename(info)
+        if path and os.path.isfile(path) and os.path.getsize(path) > 5000:
+            return path, None, True
+    except Exception as e:
+        log.info("range download failed, falling back to full download: %s", short_reason(e, 100))
+    path, err = download_youtube(url, outdir)
+    return path, err, False
+
+
+def _ffmpeg_trim(ffmpeg, src, start, end, out):
+    cmd = [ffmpeg, "-y", "-ss", f"{start:.2f}", "-i", src, "-t", f"{end - start:.2f}", "-c:v", "libx264", "-preset", "veryfast",
+           "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out]
+    r = subprocess.run(cmd, capture_output=True, timeout=420)
+    if r.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) < 5000:
+        raise RuntimeError("ffmpeg trim failed: " + r.stderr.decode("utf-8", "ignore")[-200:])
+
+
+def prepare_news_video(topic, url=None, chat_id=None, brand=None):
+    """Find (or take) a YouTube video for a story, cut the best <=60s segment, brand it, send as approval draft."""
+    chat_id = chat_id or OWNER_ID
+    topic = (topic or "").strip()
+    brand = brand or ("sport" if topic and has_any(topic, SPORT_WORDS) else "media")
+    max_sec = NEWS_VIDEO_MAX_SEC
+    workdir = tempfile.mkdtemp(prefix="nv-")
+    keep = False
+    try:
+        ffmpeg = get_ffmpeg()
+        if not ffmpeg:
+            return False, "ffmpeg አልተገኘም"
+        if url:
+            info = yt_video_info(url)
+            cands = [{"url": url, "title": info.get("title") or "", "channel": info.get("channel") or info.get("uploader") or "",
+                      "duration": int(info.get("duration") or 0), "desc": (info.get("description") or "")[:500]}]
+            topic = topic or cands[0]["title"]
+        else:
+            if not topic:
+                return False, "ርዕስ ወይም የ YouTube ሊንክ ላክ"
+            cands = search_news_videos(topic)
+        if not cands:
+            return False, "ከዚህ ዜና ጋር የሚዛመድ አዲስ (ባለፉት 7 ቀናት) ቪዲዮ በ YouTube ላይ አላገኘሁም"
+        out, chosen, last_err = os.path.join(workdir, "clip.mp4"), None, "ተስማሚ ክፍል አልተገኘም"
+        for c in cands[:3]:
+            dur = c["duration"]
+            if dur and dur <= max_sec + 5:
+                start, end = 0.0, float(dur)
+            else:
+                seg = _pick_news_segment(c["url"], topic, max_sec)
+                if not seg:
+                    last_err = "ቪዲዮው ውስጥ ከዜናው ጋር የሚሄድ ክፍል አልተገኘም"
+                    continue
+                start, end = seg
+            for f in os.listdir(workdir):
+                if f.startswith("src."):
+                    os.remove(os.path.join(workdir, f))
+            src, err, ranged = download_youtube_range(c["url"], workdir, start, end, ffmpeg)
+            if not src:
+                last_err = "ማውረድ አልተቻለም: " + str(err)
+                continue
+            if not ranged and dur and dur > max_sec + 5:
+                trimmed = os.path.join(workdir, "trim.mp4")
+                _ffmpeg_trim(ffmpeg, src, start, end, trimmed)
+                src = trimmed
+            normalize_highlight(ffmpeg, src, out, max_sec, brand=brand)
+            if os.path.isfile(out) and os.path.getsize(out) > 5000:
+                chosen = c
+                break
+            last_err = "ቪዲዮ ማቀናበር አልተሳካም"
+        if not chosen:
+            return False, last_err
+        source_name = chosen["channel"] or "ምንጭ"
+        facts = (f"Story: {topic}\nVideo title: {chosen['title']}\nDescription: {chosen.get('desc', '')}\n"
+                 f"Published by: {source_name}\nVideo link: {chosen['url']}")
+        brief = (NEWS_BRIEF.replace("{topic}", topic).replace("{brand_note}", BRANDS[brand]["brief_note"])
+                 .replace("{facts}", facts).replace("{mode_note}", "This is a SHORT NEWS VIDEO post. Describe what the clip shows "
+                          "and why it matters using ONLY the facts above. LEAD 1-2 sentences, CONTEXT 2-3 sentences. "
+                          "Put NONE in OFFICIAL.\n") + learning_block(brand))
+        text, _ = llm_write(brief, system=NEWSROOM_SYSTEM, max_tokens=2500, temperature=0.5, allow_gemini=True,
+                            models=NEWS_WRITER_MODELS, gemini_first=True)
+        pkg = parse_package(text or "")
+        headline = clean_headline(pkg.get("headline"), _para(pkg.get("lead")), max_words=8) or clean_headline(topic, topic, max_words=8) or "ቪዲዮ"
+        tags = " ".join(build_tags(brand, pkg.get("tags"), headline))
+        foot = f"🎥 ምንጭ፡ {source_name}\n\n{brand_footer(brand)}\n\n{tags}"
+        full = "\n\n".join(x for x in [f"🔴 {headline}", _para(pkg.get("lead")), _para(pkg.get("context"))] if x) + "\n\n" + foot
+        if len(full) > 1024:
+            full = f"🔴 {headline}\n\n{_para(pkg.get('lead'))}\n\n{foot}"
+        full = full[:1020]
+        vid = uuid.uuid4().hex[:10]
+        with state_lock:
+            video_drafts[vid] = {"path": out, "caption": full, "headline": headline, "busy": False, "tg": False, "fb": False,
+                                 "topic": "news_video", "brand": brand, "ts": time.time(), "url": chosen["url"]}
+        keep = True
+        kb = types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton("✅ አጽድቅና ፖስት አድርግ", callback_data=f"vk:{vid}"),
+               types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"vn:{vid}"))
+        with open(out, "rb") as vf:
+            bot.send_video(chat_id, vf, caption=full, reply_markup=kb, supports_streaming=True, timeout=180)
+        bot.send_message(chat_id, f"🎬 የዜና ቪዲዮ ረቂቅ ዝግጁ ነው ({brand_label(brand)}) — 🔒 ✅ ካልነካህ አይለጠፍም።\n"
+                                  f"🔗 ምንጭ ቪዲዮ: {chosen['url']}\n"
+                                  f"⚠️ የቪዲዮው መብት የ «{source_name}» ነው፤ ከመለጠፍህ በፊት መጠቀም እንደሚፈቀድ አረጋግጥ።")
+        prune_video_drafts()
+        return True, "ok"
+    except Exception as e:
+        log.warning("news video failed: %s", e)
+        return False, short_reason(e, 150)
+    finally:
+        if not keep:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def run_news_video(chat_id, arg):
+    """arg = topic text and/or a YouTube link. Runs in a worker thread so the bot stays responsive."""
+    m = re.search(r"https?://\S+", arg or "")
+    url = m.group(0) if m and is_youtube_url(m.group(0)) else None
+    topic = re.sub(r"https?://\S+", "", arg or "").strip()
+
+    def _work():
+        ack = send_progress(chat_id, "🎬 ሄኖክ፣ ቪዲዮ እየፈለግኩ፣ ምርጡን ክፍል እየመረጥኩና እየቆረጥኩ ነው (1-3 ደቂቃ)...")
+        ok, msg = prepare_news_video(topic, url=url, chat_id=chat_id)
+        if ok:
+            drop_message(chat_id, ack)
+        else:
+            deliver(chat_id, ack, f"ሄኖክ፣ ቪዲዮ ማዘጋጀት አልተቻለም 😕\n{msg}")
+    threading.Thread(target=_work, daemon=True, name="news-video").start()
+
+
+def _offer_news_video(story, topic, brand):
+    """After a hunted draft: offer (or auto-run) a video for important / social-origin stories."""
+    if not NEWS_VIDEO_OFFER and not NEWS_VIDEO_AUTO:
+        return
+    if not (story.get("origin") == "social" or int(story.get("importance", 0) or 0) >= 7):
+        return
+    key = uuid.uuid4().hex[:8]
+    with state_lock:
+        _nv_topics[key] = (story.get("title") or topic)[:200] + " " + (story.get("summary") or "")[:100], brand
+        for k in list(_nv_topics)[:-60]:
+            _nv_topics.pop(k, None)
+    if NEWS_VIDEO_AUTO:
+        run_news_video(OWNER_ID, _nv_topics[key][0])
+        return
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("🎬 ለዚህ ዜና ቪዲዮ ፈልግ", callback_data=f"nv:{key}"))
+    bot.send_message(OWNER_ID, "🎬 ለዚህ ዜና ቪዲዮ ላዘጋጅ?", reply_markup=kb)
+
+
 def prune_video_drafts(max_age=4 * 3600):
     now = time.time()
     with state_lock:
@@ -6163,7 +6406,8 @@ def approve_video(chat_id, msg_id, vid):
         if expired:
             bot.send_message(chat_id, "⚠️ ይህ ቪዲዮ ጊዜው አልፏል ወይም ቀድሞ ተስተናግዷል።")
         return
-    b = BRANDS["sport"]
+    _vb = d.get("brand", "sport")
+    b = BRANDS[_vb]
     tg_err = fb_err = None
     try:
         try:
@@ -6178,9 +6422,9 @@ def approve_video(chat_id, msg_id, vid):
                 bot_stats["tg_posts"] += 1
             except Exception as e:
                 tg_err = short_reason(e, 160)
-        if fb_enabled("sport") and not d["fb"]:
+        if fb_enabled(_vb) and not d["fb"]:
             try:
-                fb_video_publish(d["path"], d["caption"], "sport")
+                fb_video_publish(d["path"], d["caption"], _vb)
                 d["fb"] = True
                 bot_stats["fb_posts"] += 1
             except Exception as e:
@@ -6190,9 +6434,9 @@ def approve_video(chat_id, msg_id, vid):
     if (d["tg"] or d["fb"]) and not d.get("learned"):
         d["learned"] = True
         learn_event("approve", d)
-    fb_on = fb_enabled("sport")
+    fb_on = fb_enabled(_vb)
     done = d["tg"] and (d["fb"] or not fb_on)
-    text = (f"{'✅ ተለጥፏል 🚀' if done else '⚠️ በከፊል ተሳክቷል'} ({brand_label('sport')})\n"
+    text = (f"{'✅ ተለጥፏል 🚀' if done else '⚠️ በከፊል ተሳክቷል'} ({brand_label(_vb)})\n"
             f"• Telegram: {'✅' if d['tg'] else '❌ ' + (tg_err or '')}\n"
             f"• Facebook: {'✅' if d['fb'] else ('⚪ አልተዋቀረም' if not fb_on else '❌ ' + (fb_err or ''))}")
     kb = None
@@ -8339,6 +8583,20 @@ def cmd_highlight(message):
     run_highlight(chat_id, m.group(0))
 
 
+@bot.message_handler(commands=["video", "newsvideo"])
+@private_owner_only
+def cmd_news_video(message):
+    chat_id, uid = message.chat.id, message.from_user.id
+    parts = (message.text or "").split(None, 1)
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if not arg:
+        with state_lock:
+            awaiting_topic[uid] = "news_video"
+        bot.send_message(chat_id, "🎬 ሄኖክ፣ የዜናውን ርዕስ ወይም የ YouTube ሊንክ ላክልኝ — ቪዲዮ ፈልጌ ምርጡን ≤60 ሰከንድ ቆርጬ አዘጋጃለሁ (ለመሰረዝ /cancel)")
+        return
+    run_news_video(chat_id, arg)
+
+
 def run_highlight(chat_id, url):
     ack = send_progress(chat_id, "🎬 ቪዲዮውን እያወረድኩ እና የአማርኛ መግለጫ እያዘጋጀሁ ነው...")
     ok, msg = prepare_video_draft(url, chat_id=chat_id)
@@ -8567,10 +8825,10 @@ def _engine_status_lines():
             lines.append(f"  ✅ ESPN ተገናኝቷል — {len(ms)} ጨዋታዎች")
         else:
             try:
-                _pr = requests.get("https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard", headers=_UA, timeout=(5, 10))
-                _n = len(_pr.json().get("events", [])) if _pr.status_code == 200 else 0
-                lines.append(f"  ⚠️ ESPN ጨዋታ አላመጣም — HTTP {_pr.status_code}, የ eng.1 ጨዋታዎች: {_n}"
-                             + (" (ዛሬ ጨዋታ ላይኖር ይችላል)" if _pr.status_code == 200 else " (Render IP ታግዶ ሊሆን ይችላል)"))
+                _pr = _espn_get("/apis/site/v2/sports/soccer/eng.1/scoreboard", timeout=(5, 10))
+                _n = len(_pr.json().get("events", [])) if _pr is not None else 0
+                lines.append(f"  ⚠️ ESPN ጨዋታ አላመጣም — HTTP {_espn_last['status']} ({_espn_last['host'].replace('https://', '')}), የ eng.1 ጨዋታዎች: {_n}"
+                             + (" (ዛሬ ጨዋታ ላይኖር ይችላል)" if _pr is not None else " (Render IP ታግዶ ሊሆን ይችላል)"))
             except Exception as _pe:
                 lines.append(f"  ⚠️ ESPN ጨዋታ አላመጣም — {short_reason(_pe, 90)}")
     except Exception as e:
@@ -8820,6 +9078,18 @@ def on_callback(call):
         elif data == "noop":
             return
 
+        elif data.startswith("nv:"):
+            with state_lock:
+                nv = _nv_topics.get(data.split(":", 1)[1])
+            if not nv:
+                bot.send_message(chat_id, "⚠️ ይህ ጥያቄ ጊዜው አልፏል — /video <ርዕስ> ብለህ ላክ።")
+            else:
+                try:
+                    bot.edit_message_text("🎬 ቪዲዮ እየፈለግኩ ነው...", chat_id, msg_id)
+                except Exception:
+                    pass
+                run_news_video(chat_id, nv[0])
+
         elif data.startswith("vk:"):
             approve_video(chat_id, msg_id, data.split(":", 1)[1])
 
@@ -8998,6 +9268,9 @@ def handle_text(message):
         return
     if pending_mode == "image":
         run_image_studio(chat_id, text)
+        return
+    if pending_mode == "news_video":
+        run_news_video(chat_id, text)
         return
     if pending_mode == "highlight":
         mm = re.search(r"https?://\S+", text)
