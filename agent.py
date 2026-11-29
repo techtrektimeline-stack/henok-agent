@@ -1065,6 +1065,8 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
         except Exception as e:
             if "401" in str(e) or "API key not valid" in str(e) or "403" in str(e):
                 _gm_dead_until = time.time() + 1800
+            elif "429" in str(e) or "quota" in str(e).lower():
+                _gm_dead_until = time.time() + 600
             log.warning("Gemini-first failed, using fallback chain: %s", short_reason(e, 100))
     if GITHUB_AI_TOKEN and time.time() >= _llm_cooldowns.get("GITHUB_AI_TOKEN", 0):
         for gh_url, gh_model in (
@@ -5355,12 +5357,31 @@ def _hunt_health(brand, status):
             log.warning("hunt alert failed: %s", e)
 
 
+_hunt_pause_until = {"media": 0.0, "sport": 0.0}
+
+
+def _pending_drafts(brand, max_age_h=8):
+    """Drafts waiting for Henok's approval (not yet posted anywhere)."""
+    now = time.time()
+    try:
+        return sum(1 for d in list(drafts.values())
+                   if d.get("brand", "media") == brand and not d.get("tg") and not d.get("fb")
+                   and now - float(d.get("ts", now) or now) < max_age_h * 3600)
+    except Exception:
+        return 0
+
+
 def hunter_loop(brand):
     time.sleep(15 if brand == "media" else 75)
     interval_env = "HUNT_INTERVAL_MIN" if brand == "media" else "HUNT_SPORT_INTERVAL_MIN"
+    max_pending = int(os.environ.get("HUNT_MAX_PENDING", "8"))
     while True:
         try:
-            if not in_quiet_hours():
+            if time.time() < _hunt_pause_until[brand]:
+                log.info("hunt %s: paused until AI quota recovers (%d min left)", brand, int((_hunt_pause_until[brand] - time.time()) / 60))
+            elif _pending_drafts(brand) >= max_pending:
+                log.info("hunt %s: %d drafts already waiting for approval - not making more", brand, _pending_drafts(brand))
+            elif not in_quiet_hours():
                 today = addis_now().strftime("%Y-%m-%d")
                 eat_h = addis_now().hour
                 daily_n = hunt_daily[brand]["count"] if hunt_daily[brand]["date"] == today else 0
@@ -5369,9 +5390,14 @@ def hunter_loop(brand):
                                force_strict=False if (morning_guarantee or daily_n == 0) else None)
                 log.info("hunt %s: %s (daily=%d)", brand, st, daily_n)
                 _hunt_health(brand, st)
+                _gm_e, _or_e = _last_ai_error.get("gm", ""), _last_ai_error.get("or", "")
+                if st == "failed" and "429" in _gm_e and ("429" in _or_e or not OPENROUTER_API_KEY):
+                    _mins = int(os.environ.get("HUNT_QUOTA_PAUSE_MIN", "45"))
+                    _hunt_pause_until[brand] = time.time() + _mins * 60
+                    log.warning("hunt %s: AI quota exhausted - pausing %d min", brand, _mins)
         except Exception as e:
             log.error("hunter loop error (%s): %s", brand, e)
-        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "2" if brand == "media" else "10"))) * 60)
+        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "10" if brand == "media" else "15"))) * 60)
         time.sleep(max(60, _sec))
 
 
