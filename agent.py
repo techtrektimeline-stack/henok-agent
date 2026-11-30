@@ -2412,10 +2412,10 @@ def compose_card(bg_bytes, headline, badge=None, ai=True, width=1080, height=135
     if not eth_path:
         return None
     CHARCOAL = (20, 21, 24)
-    accents = {"media": (200, 16, 46), "sport": (0, 135, 81), "coffee": (200, 125, 50), "bego": (214, 175, 62)}
-    sub_labels = {"media": "MEDIA", "sport": "SPORT", "coffee": "COFFEE", "bego": "BEGO"}
-    default_badges = {"media": "ሰከላ ዜና", "sport": "ሰከላ ስፖርት", "coffee": "ሰከላ ኮፊ ታይም", "bego": "ሰከላ በጎ"}
-    key = segment if segment in ("coffee", "bego") else brand
+    accents = {"media": (200, 16, 46), "sport": (0, 135, 81), "coffee": (200, 125, 50), "bego": (214, 175, 62), "day": (204, 142, 24)}
+    sub_labels = {"media": "MEDIA", "sport": "SPORT", "coffee": "COFFEE", "bego": "BEGO", "day": "DAY"}
+    default_badges = {"media": "ሰከላ ዜና", "sport": "ሰከላ ስፖርት", "coffee": "ሰከላ ኮፊ ታይም", "bego": "ሰከላ በጎ", "day": "ሰከላ ዳይ | Sekela Day"}
+    key = segment if segment in ("coffee", "bego", "day") else brand
     accent = accents.get(key, accents["media"])
     sub_en = sub_labels.get(key, "MEDIA")
     badge_txt = badge or default_badges.get(key, "ሰከላ ዜና")
@@ -3223,7 +3223,7 @@ _FEAT_DAY_SYSTEM = (
     "- If known_observances is non-empty, write about the most notable one; copy its name into observance_name.\n"
     "- Otherwise accept trending_hints ONLY if they clearly show a real, widely recognised religious, cultural, national or international observance happening TODAY (copy exact quote into evidence).\n"
     "- If nothing qualifies return {\"observance_name\": null}. Never invent a holiday.\n"
-    "When one qualifies: warm, respectful Addis Ababa Amharic. headline starts with 'ሰከላ ዳይ | ' + greeting. body = 3-5 short lines. "
+    "When one qualifies: warm, respectful Addis Ababa Amharic. headline = ONLY the clean greeting (e.g. 'እንኳን ለህዳር ጽዮን አደረሳችሁ!' — do NOT put 'ሰከላ ዳይ' inside headline). body = 3-5 short lines. "
     "image_prompt = ONE English sentence (no text, no faces of holy figures, no political symbols).\n"
     "Return ONLY JSON with keys: observance_name, evidence, headline, body, image_prompt."
 )
@@ -3325,7 +3325,7 @@ def build_sekela_day_or_holiday(today_iso, trending_hints="", llm_call=None):
         head = f"እንኳን ለ{name.removeprefix('የ')} አደረሳችሁ!"
         body = f"{head} ሰከላ ሚዲያ ለመላው ተከታዮቹ መልካም ቀን ይመኛል።"
         img = f"Warm, dignified poster for the Ethiopian observance '{name}', golden light, cultural motifs, no text or faces"
-    head = head if head.startswith("ሰከላ ዳይ") else f"ሰከላ ዳይ | {head}"
+    head = re.sub(r"^ሰከላ\s*ዳይ\s*[|:：\-–—]*\s*", "", head).strip() or head
     return {"headline": _norm_amharic_digits(head), "body": _norm_amharic_digits(body),
             "image_prompt": img, "observance_name": name}
 
@@ -3333,8 +3333,11 @@ def draft_keyboard(did, brand, swap=True):
     kb = types.InlineKeyboardMarkup()
     kb.add(
         types.InlineKeyboardButton("✅ አጽድቅና ፖስት አድርግ", callback_data=f"ok:{did}"),
-        types.InlineKeyboardButton("✏️ አስተካክል", callback_data=f"de:{did}"),
         types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"no:{did}"),
+    )
+    kb.add(
+        types.InlineKeyboardButton("✏️ አስተካክል", callback_data=f"de:{did}"),
+        types.InlineKeyboardButton("🖼️ ፎቶ ቀይር", callback_data=f"dp:{did}"),
     )
     if swap:
         kb.add(
@@ -3374,6 +3377,8 @@ def present_draft(chat_id, label, d, header, start=None):
         dest = f"{brand_label(brand)} (☕ ኮፊ ታይም)"
     elif segment == "bego":
         dest = f"{brand_label(brand)} (🤍 ሰከላ በጎ)"
+    elif segment == "day":
+        dest = f"{brand_label(brand)} (🌅 ሰከላ ዳይ)"
     else:
         dest = brand_label(brand)
     details = [header + f"\n🎯 መድረሻ: {dest}"]
@@ -3700,8 +3705,10 @@ def edit_draft_action(chat_id, did, user_input):
     nd["headline"] = rev["headline"]
     nd["post"] = rev["body"]
     if d.get("bg") and rev["headline"] != d.get("headline"):
-        badge = BRANDS[d["brand"]]["badge"]
-        new_card = compose_card(d["bg"], rev["headline"], badge, ai=d.get("is_ai", False), brand=d["brand"], segment=d.get("segment"))
+        _seg = d.get("segment")
+        badge = ("ሰከላ ዳይ | Sekela Day" if _seg == "day" else
+                 (COFFEE_BADGE if _seg == "coffee" else (BEGO_BADGE if _seg == "bego" else BRANDS[d["brand"]]["badge"])))
+        new_card = compose_card(d["bg"], rev["headline"], badge, ai=d.get("is_ai", False), brand=d["brand"], segment=_seg)
         if new_card:
             nd["image"] = new_card
             nd["card"] = True
@@ -3711,6 +3718,35 @@ def edit_draft_action(chat_id, did, user_input):
         drafts.pop(did, None)
     _save_drafts_disk()
     present_draft(chat_id, "", nd, "✏️ ረቂቁ ተስተካክሏል — እንደገና እየው")
+
+
+_photo_inbox = {}
+
+
+def replace_draft_photo(chat_id, did, photo_bytes):
+    """Replace a draft's card image locally with Pillow (zero AI vision calls, removes AI badge)."""
+    with state_lock:
+        d = drafts.get(did)
+    if not d:
+        bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ጊዜው አልፏል 🙏")
+        return False
+    _seg = d.get("segment")
+    badge = ("ሰከላ ዳይ | Sekela Day" if _seg == "day" else
+             (COFFEE_BADGE if _seg == "coffee" else (BEGO_BADGE if _seg == "bego" else BRANDS[d["brand"]]["badge"])))
+    new_card = compose_card(photo_bytes, d.get("headline") or "ሰከላ ሚዲያ", badge, ai=False, brand=d["brand"], segment=_seg)
+    nd = dict(d)
+    nd["bg"] = photo_bytes
+    nd["image"] = new_card or photo_bytes
+    nd["card"] = bool(new_card)
+    nd["real"] = True
+    nd["is_ai"] = False
+    for mid in {d.get("photo_msg"), d.get("details_msg")}:
+        drop_message(chat_id, mid)
+    with state_lock:
+        drafts.pop(did, None)
+    _save_drafts_disk()
+    present_draft(chat_id, "", nd, "🖼️ ፎቶው በትክክለኛው ምስል ተቀይሯል — እንደገና እየው")
+    return True
 
 
 def edit_published(chat_id, pid, new_text):
@@ -5222,12 +5258,12 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                 if _sday:
                     _day_bg, _day_ai = fetch_image(_sday["image_prompt"], brand="media")
                     _day_bg = _day_bg or _fallback_backdrop(brand="media")
-                    _day_card = compose_card(_day_bg, _sday["headline"], BRANDS["media"]["badge"], ai=_day_ai, brand="media")
-                    _day_post = f"{_sday['headline']}\n#Ethiopia #ኢትዮጵያ\n\n{_sday['body']}\n\n{brand_footer('media')}"
+                    _day_card = compose_card(_day_bg, _sday["headline"], "ሰከላ ዳይ | Sekela Day", ai=_day_ai, brand="media", segment="day")
+                    _day_post = f"🌅 {_sday['headline']}\n#Ethiopia #ኢትዮጵያ\n\n{_sday['body']}\n\n{brand_footer('media')}"
                     present_draft(OWNER_ID, f"🌅 ሰከላ ዳይ ({_sday['observance_name']})", {
                         "post": _day_post, "headline": _sday["headline"], "image": _day_card or _day_bg,
                         "card": bool(_day_card), "sources": [("ሰከላ ዳይ", BRANDS["media"]["tg_link"])],
-                        "unverified": False, "brand": "media", "pkg": {"headline": _sday["headline"]},
+                        "unverified": False, "brand": "media", "segment": "day", "fixed": True, "pkg": {"headline": _sday["headline"]},
                         "facts": _sday["body"], "bg": _day_bg, "real": False, "is_ai": _day_ai,
                     }, f"🌅 የጠዋት ሰከላ ዳይ — {_sday['observance_name']}")
                     daily["count"] += 1
@@ -8459,6 +8495,17 @@ def handle_media(message):
 
     with state_lock:
         pending_mode = awaiting_topic.get(uid)
+    if pending_mode and pending_mode.startswith(("photo_draft:", "edit_draft:")) and kind == "photo":
+        with state_lock:
+            awaiting_topic.pop(uid, None)
+        did = pending_mode.split(":", 1)[1]
+        try:
+            data = bot.download_file(bot.get_file(file_id).file_path)
+            replace_draft_photo(chat_id, did, data)
+        except Exception as e:
+            log.error("draft photo replace failed: %s", e)
+            bot.send_message(chat_id, f"ሄኖክ፣ ፎቶውን መቀየር አልተሳካም 😅 ({short_reason(e)})")
+        return
     if pending_mode and pending_mode.startswith(("edit_draft:", "edit:")) and kind == "audio":
         with state_lock:
             awaiting_topic.pop(uid, None)
@@ -8585,6 +8632,35 @@ def handle_media(message):
                     raw = multimodal_generate([{"text": (caption or "Read and explain this file in natural Addis Ababa Amharic.")}, _media_part(data, mime, kind)],
                                               temperature=0.4, max_tokens=4000)
                     result = clean_md(raw)
+            elif kind == "photo":
+                _canva_ask = caption and any(k in caption.lower() for k in ("canva", "ዲዛይን", "ቀለም", "color", "palette", "ተንትን"))
+                if caption and not _canva_ask:
+                    _b = detect_brand(caption)
+                    _ct = classify_story_type({"title": caption, "summary": caption}, _b)
+                    _sg = _ct if _ct in ("coffee", "bego") else None
+                    _ctx = caption if len(caption.split()) >= 4 else None
+                    run_post(chat_id, f"✍️ {caption[:40]}", caption, context_text=_ctx, brand=_b, segment=_sg, custom_photo=data)
+                    return
+                if not caption:
+                    _pid = uuid.uuid4().hex[:8]
+                    with state_lock:
+                        _photo_inbox[_pid] = {"data": data, "mime": mime, "ts": time.time()}
+                        for _k in sorted(_photo_inbox, key=lambda x: _photo_inbox[x]["ts"])[:-5]:
+                            _photo_inbox.pop(_k, None)
+                        _has_draft = bool(drafts)
+                    kb = types.InlineKeyboardMarkup(row_width=1)
+                    if _has_draft:
+                        kb.add(types.InlineKeyboardButton("🖼️ የመጨረሻውን ረቂቅ ፎቶ ቀይር", callback_data=f"ph:rep:{_pid}"))
+                    kb.add(types.InlineKeyboardButton("📝 በዚህ ፎቶ አዲስ ዜና ስራ", callback_data=f"ph:new:{_pid}"))
+                    kb.add(types.InlineKeyboardButton("🎨 Canva / ዲዛይን ተንትን", callback_data=f"ph:an:{_pid}"))
+                    bot.send_message(chat_id, "📸 ፎቶው ደርሷል ሄኖክ! ምን ላድርገው? 👇", reply_markup=kb)
+                    return
+                prompt = PHOTO_PROMPT
+                if caption:
+                    prompt += f"\n\nHenok's extra instruction/context: {caption}"
+                raw = multimodal_generate([{"text": prompt}, _media_part(data, mime, kind)],
+                                          temperature=0.5, max_tokens=16000, thinking_budget=1024)
+                result = polish_amharic(clean_md(raw))
             else:
                 prompt = VIDEO_PROMPT if kind == "video" else PHOTO_PROMPT
                 if caption:
@@ -9707,6 +9783,43 @@ def on_callback(call):
         elif data.startswith("pin:"):
             pin_published(chat_id, data.split(":", 1)[1])
 
+        elif data.startswith("dp:"):
+            did = data.split(":", 1)[1]
+            with state_lock:
+                known = did in drafts
+                if known:
+                    awaiting_topic[uid] = f"photo_draft:{did}"
+            if known:
+                bot.send_message(chat_id, "🖼️ እሺ ሄኖክ፣ አዲሱን ትክክለኛ ፎቶ ላክልኝ — ወዲያውኑ ካርዱ ላይ እቀይረዋለሁ (ለመሰረዝ /cancel)።")
+            else:
+                bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ከማህደረ ትውስታ ተሰርዟል 🙏")
+
+        elif data.startswith("ph:"):
+            _, _act, _pid = data.split(":", 2)
+            with state_lock:
+                _item = _photo_inbox.get(_pid)
+                _last_did = max(drafts, key=lambda k: drafts[k].get("ts", 0)) if drafts else None
+            if not _item:
+                bot.send_message(chat_id, "ሄኖክ፣ ፎቶው ከማህደረ ትውስታ ተሰርዟል — እንደገና ላክልኝ 🙏")
+            elif _act == "rep":
+                if not _last_did:
+                    bot.send_message(chat_id, "ሄኖክ፣ የሚቀየር ረቂቅ አልተገኘም — «በዚህ ፎቶ አዲስ ዜና ስራ» የሚለውን ንካ።")
+                else:
+                    drop_message(chat_id, msg_id)
+                    replace_draft_photo(chat_id, _last_did, _item["data"])
+            elif _act == "new":
+                with state_lock:
+                    awaiting_topic[uid] = f"photo_news:{_pid}"
+                bot.edit_message_text("📝 እሺ ሄኖክ፣ የዚህን ፎቶ ዜና ወይም ርዕስ ጻፍልኝ — በዚህ ፎቶ 1080×1350 ካርድና ዜና አዘጋጅልሃለሁ (ለመሰረዝ /cancel)።", chat_id, msg_id)
+            elif _act == "an":
+                bot.edit_message_text("🎨 ፎቶውን ለ Canva እየተነተንኩ ነው...", chat_id, msg_id)
+                try:
+                    raw = multimodal_generate([{"text": PHOTO_PROMPT}, _media_part(_item["data"], _item["mime"], "photo")],
+                                              temperature=0.5, max_tokens=16000, thinking_budget=1024)
+                    deliver(chat_id, msg_id, polish_amharic(clean_md(raw)))
+                except Exception as _pe:
+                    deliver(chat_id, msg_id, f"ሄኖክ፣ የ Canva ትንተናው አልተሳካም 😅 ({short_reason(_pe)})")
+
         elif data.startswith("de:"):
             did = data.split(":", 1)[1]
             with state_lock:
@@ -9804,6 +9917,17 @@ def handle_text(message):
             edit_published(chat_id, pid, rev["body"])
         else:
             edit_published(chat_id, pid, text)
+        return
+    if pending_mode and pending_mode.startswith("photo_news:"):
+        _pid = pending_mode.split(":", 1)[1]
+        with state_lock:
+            _item = _photo_inbox.pop(_pid, None)
+        _pdata = _item["data"] if _item else None
+        _cb = detect_brand(text)
+        _cs = classify_story_type({"title": text, "summary": text}, _cb)
+        _seg = _cs if _cs in ("coffee", "bego") else None
+        _ctx = text if len(text.split()) >= 4 else None
+        run_post(chat_id, f"✍️ {text[:40]}", text, context_text=_ctx, brand=_cb, segment=_seg, custom_photo=_pdata)
         return
     if pending_mode and pending_mode.startswith("custom_news:"):
         _, _cb, _cs = pending_mode.split(":", 2)
