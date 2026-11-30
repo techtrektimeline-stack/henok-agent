@@ -2770,16 +2770,30 @@ def fb_analytics_text(brand="media", metrics=None):
 # ----------------------------------------------------------------------------
 # Post package: guaranteed 1080x1350 card + copy -> preview -> approval -> TG + FB
 # ----------------------------------------------------------------------------
-def _resolve_card_bg(pkg_image, brand, segment, photo_urls=None, story_image=None, sources=None, custom_photo=None, extra_images=None):
-    """Priority: 1) custom_photo / real source photo -> 2) Gemini Imagen -> 3) Pollinations 20s -> 4) Branded backdrop."""
+NEWS_ALLOW_AI_IMAGE = os.environ.get("NEWS_ALLOW_AI_IMAGE", "0") == "1"
+
+
+def _resolve_card_bg(pkg_image, brand, segment, photo_urls=None, story_image=None, sources=None, custom_photo=None, extra_images=None, topic_query=None):
+    """Priority: 1) custom_photo -> 2) real source/article photo -> 3) real news photo search (Bing/Google News) ->
+    4) Clean Branded Backdrop for news (NO fake AI images unless NEWS_ALLOW_AI_IMAGE=1 or coffee/bego/day)."""
     if custom_photo:
         return custom_photo, True, False
     real = find_real_photo(list(photo_urls or []) + [u for _, u in (sources or [])[:5]], story_image, topic_hint=pkg_image, extra_images=extra_images)
     if real:
         return real, True, False
-    ai_bg, is_ai = fetch_image(build_image_prompt(pkg_image, brand, segment=segment), brand=brand, segment=segment)
-    if ai_bg:
-        return ai_bg, False, is_ai
+    q_search = _fold_ascii((topic_query or "").strip())
+    if q_search and len(q_search) >= 5:
+        try:
+            real2 = _news_photo_search(q_search[:90])
+            if real2:
+                return real2, True, False
+        except Exception:
+            pass
+    allow_ai = NEWS_ALLOW_AI_IMAGE or segment in ("coffee", "bego", "day")
+    if allow_ai:
+        ai_bg, is_ai = fetch_image(build_image_prompt(pkg_image, brand, segment=segment), brand=brand, segment=segment)
+        if ai_bg:
+            return ai_bg, False, is_ai
     return _fallback_backdrop(brand=brand, segment=segment), False, False
 
 
@@ -3176,7 +3190,7 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         rebuilt = assemble_news_post(fixed, facts or "", sources, unverified, brand, segment=segment)
         if rebuilt:
             pkg, (post, headline) = fixed, rebuilt
-    bg, is_real, is_ai = _resolve_card_bg(pkg.get("image"), brand, segment, photo_urls, story_image, sources, custom_photo, extra_images=extra_images)
+    bg, is_real, is_ai = _resolve_card_bg(pkg.get("image"), brand, segment, photo_urls, story_image, sources, custom_photo, extra_images=extra_images, topic_query=topic)
     badge = COFFEE_BADGE if segment == "coffee" else (BEGO_BADGE if segment == "bego" else BRANDS[brand]["badge"])
     card = compose_card(bg, headline, badge, ai=is_ai, brand=brand, segment=segment) if bg else None
     bot_stats["drafts"] += 1
@@ -4738,11 +4752,12 @@ def pick_story(fresh, brand, desk=None, strict=False):
         outlet, topic = info(st)
         learned = -wmap.get(topic, 1.0)
         eth_pri = 0 if _is_eth(st) else 1
+        has_photo = 0 if (st.get("image") or st.get("images")) else 1
         soc = 0 if (st.get("origin") == "social" and not _last_social) else 1
         if brand != "media":
-            return (soc, eth_pri, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
+            return (has_photo, soc, eth_pri, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
         tier = 0 if topic == desk else (1 if topic in PRIORITY_TOPICS else (2 if topic in ("other", "politics") else 3))
-        return (soc, eth_pri, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
+        return (eth_pri, has_photo, soc, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
 
     chosen = sorted(pool, key=rank)[0]
     outlet, topic = info(chosen)
@@ -5330,7 +5345,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
             })
         for p_it in list(published.values())[-30:]:
             _hist_items.append({"title": f"{p_it.get('headline', '')} {p_it.get('topic', '')}".strip(), "facts": "", "url": ""})
-        for s_it in _seen_items[-50:]:
+        for s_it in (_seen_items or [])[-50:]:
             if s_it.get("raw"):
                 _hist_items.append({"title": s_it["raw"], "facts": "", "url": ""})
         combined = dedup_and_merge_stories(combined, _hist_items, llm_call=None) or combined
@@ -5389,8 +5404,13 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                         _img_cands.append({"url": im_u, "source_title": it.get("title", ""), "caption": it.get("summary", "")[:160]})
                 if it.get("link") and it["link"] not in best_match_links:
                     best_match_links.append(it["link"])
-        _kept_imgs = filter_relevant_images(story.get("title", ""), topic, _img_cands, llm_call=_pipe_llm_call if len(_img_cands) >= 2 else None)
+        _direct_own_img = best_match_img
+        _kept_imgs = filter_relevant_images(story.get("title", ""), topic, _img_cands, llm_call=None)
         _kept_urls = [c["url"] for c in _kept_imgs]
+        if _direct_own_img and _direct_own_img not in _kept_urls:
+            _kept_urls.insert(0, _direct_own_img)
+        elif not _kept_urls and _img_cands:
+            _kept_urls = [c["url"] for c in _img_cands[:3]]
         best_match_img = _kept_urls[0] if _kept_urls else None
         best_extra_imgs = _kept_urls[1:] if len(_kept_urls) > 1 else []
         # Skip extra Gemini research call if TG/RSS item already has >=25 words of real context
@@ -5460,7 +5480,7 @@ def _hunt_health(brand, status):
 _hunt_pause_until = {"media": 0.0, "sport": 0.0}
 
 
-def _pending_drafts(brand, max_age_h=8):
+def _pending_drafts(brand, max_age_h=2):
     """Drafts waiting for Henok's approval (not yet posted anywhere)."""
     now = time.time()
     try:
@@ -5474,7 +5494,7 @@ def _pending_drafts(brand, max_age_h=8):
 def hunter_loop(brand):
     time.sleep(15 if brand == "media" else 75)
     interval_env = "HUNT_INTERVAL_MIN" if brand == "media" else "HUNT_SPORT_INTERVAL_MIN"
-    max_pending = int(os.environ.get("HUNT_MAX_PENDING", "8"))
+    max_pending = int(os.environ.get("HUNT_MAX_PENDING", "20"))
     while True:
         try:
             if time.time() < _hunt_pause_until[brand]:
@@ -5491,13 +5511,14 @@ def hunter_loop(brand):
                 log.info("hunt %s: %s (daily=%d)", brand, st, daily_n)
                 _hunt_health(brand, st)
                 _gm_e, _or_e = _last_ai_error.get("gm", ""), _last_ai_error.get("or", "")
-                if st == "failed" and "429" in _gm_e and ("429" in _or_e or not OPENROUTER_API_KEY):
-                    _mins = int(os.environ.get("HUNT_QUOTA_PAUSE_MIN", "45"))
+                _has_cf = bool(os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.environ.get("CLOUDFLARE_API_TOKEN", "").strip())
+                if st == "failed" and not _has_cf and "429" in _gm_e and ("429" in _or_e or not OPENROUTER_API_KEY):
+                    _mins = int(os.environ.get("HUNT_QUOTA_PAUSE_MIN", "10"))
                     _hunt_pause_until[brand] = time.time() + _mins * 60
                     log.warning("hunt %s: AI quota exhausted - pausing %d min", brand, _mins)
         except Exception as e:
             log.error("hunter loop error (%s): %s", brand, e)
-        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "10" if brand == "media" else "15"))) * 60)
+        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "10" if brand == "media" else "25"))) * 60)
         time.sleep(max(60, _sec))
 
 
