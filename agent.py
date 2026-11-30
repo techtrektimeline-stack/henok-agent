@@ -1129,6 +1129,8 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
     for _env_k, _ep_url, _ep_models in (
         ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/chat/completions", ("meta/llama-3.3-70b-instruct", "qwen/qwen3-235b-a22b", "openai/gpt-oss-120b")),
         ("SAMBANOVA_API_KEY", "https://api.sambanova.ai/v1/chat/completions", ("Meta-Llama-3.3-70B-Instruct", "Qwen2.5-72B-Instruct")),
+        ("COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1/chat/completions", ("command-a-03-2025", "command-r-plus-08-2024")),
+        ("HF_TOKEN", "https://router.huggingface.co/v1/chat/completions", ("meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen2.5-72B-Instruct")),
         ("MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions", ("mistral-small-latest", "open-mistral-nemo", "ministral-8b-latest")),
         ("CEREBRAS_API_KEY", "https://api.cerebras.ai/v1/chat/completions", ("llama-3.3-70b", "qwen-3-32b", "llama3.1-8b")),
     ):
@@ -1410,7 +1412,7 @@ NEWS_BRIEF = (
     "===HEADLINE===\n4-6 meaningful words. Natural, grammatically correct Amharic; "
     "one clear and compelling news angle (for AI/tech topics, prefer curiosity hooks like 'አዲሱ X ምንድነው?' or 'X ከ Y በምን ይለያል?'). "
     "No quotes, emoji or full stop. Do not translate an English headline literally.\n"
-    "===LEAD===\n1-2 natural Amharic teaser sentences (25-40 words total) that hook the reader and hold back the key payoff so Facebook/Telegram readers tap 'See More'. "
+    "===LEAD===\n1-2 punchy, scroll-stopping Amharic hook sentences (25-40 words total) opening with the sharpest tension, surprise, number, or real-life impact and holding back the key payoff so Facebook/Telegram readers tap 'See More'. "
     "Do not repeat the headline as a sentence.\n"
     "===CONTEXT===\n4-6 connected Amharic sentences (80-130 words). Each sentence must add a distinct fact, "
     "background detail, verified reaction or relevant next step (if [Outlet] tags appear, state overlapping facts once). Do not repeat the lead or recycle the same point. "
@@ -1420,7 +1422,9 @@ NEWS_BRIEF = (
     "ቲክቫህ ኢትዮጵያ, ጉርሻ, 3-4-3 ስፖርት, አል-አይን, ዶቼ ቬለ አማርኛ, AP, X, TikTok, YouTube).\n"
     "===TAGS===\n4-6 topic hashtags separated by spaces (Amharic + English; no brand tags).\n"
     "===IMAGE===\nOne English paragraph (25-45 words): symbolic, cinematic vertical 3:4 photojournalism scene, main "
-    "subject in upper 60% of frame, high-contrast colour grade, no identifiable faces if sensitive, no text, no logos, no violence.\n"
+    "subject in upper 60% of frame, high-contrast colour grade, no text, no logos, no violence. "
+    "PEOPLE RULE: prefer environments, objects, hands, silhouettes or wide shots; NEVER a glamour portrait or close-up face; "
+    "if people appear they must be ordinary, realistic Ethiopian/East African people in a candid documentary moment (natural faces, correct hands).\n"
 )
 
 COFFEE_BRIEF = (
@@ -1464,8 +1468,8 @@ UNVERIFIED_NOTE = (
     "exactly: " + UNVERIFIED_SOURCE + "\n\n"
 )
 
-IMAGE_STYLE = ("high-contrast cinematic news photography, dramatic lighting, shallow depth of field, ultra detailed, "
-               "sharp focus, vertical 3:4 portrait composition, main subject centered in upper half, "
+IMAGE_STYLE = ("documentary news photo, natural light, sharp focus, 3:4 portrait; any people: realistic Ethiopian/East African "
+               "faces, natural skin, correct anatomy and hands, candid wide or medium shot, not glamour, not doll-like; "
                "no text, no letters, no watermark")
 IMAGE_FALLBACKS = {
     "media": "dramatic dusk skyline of a modern African capital with glowing city lights and newsroom mood, teal and gold grade",
@@ -1716,6 +1720,10 @@ STORY_PROMPT = (
     "4) Global, Ethiopian TVs & Sport: EBC/Fana/Walta/Arts TV/EBS/Asham/fast Facebook news pages, viral TikTok debates "
     "(turn trending discussions into original news), US/UK/EU/Asia/China-Ethiopia relations, ANY new AI, software, app, gadget, or tech announcement/launch worldwide (not just articles — turn new product/model/software releases and trending tech discussions into news), BeSoccer/ESPN Football "
     "(pre-match previews, live goals, post-match reactions for EPL/UCL/Walias), Ethiopian Athletics/Running & Boxing.\n"
+    "0) Politics & Governance (peaceful, factual): House of Peoples' Representatives sessions and PM question-and-answer sessions, "
+    "Council of Ministers decisions, new proclamations/laws, NEBE and party statements, Federal Supreme Court, regional councils.\n"
+    "FRESHNESS & QUALITY: only items that happened or broke inside the window - skip anything older and skip topics already widely covered; "
+    "every item needs a NEW concrete fact (who, what, number, place, date). Prefer what Ethiopians are searching and discussing today.\n"
     "SAFETY FILTER (STRICT): NEVER include anything that incites ethnic or religious conflict, hate speech, or violence.\n"
     "{feeds}"
     "Return {n} stories, ONE per line, in EXACTLY this format (English):\n"
@@ -1755,12 +1763,18 @@ def scan_stories(focus, hours=24, n=4, feeds=""):
         return [], []
 
 
-TREND_SCAN_MIN = int(os.environ.get("TREND_SCAN_MIN", "40"))
+TREND_SCAN_MIN = int(os.environ.get("TREND_SCAN_MIN", "30"))
 _trend_last = {"media": 0.0, "sport": 0.0}
+_trend_rot = {"media": 0}
+TREND_ALLOW_GLOBAL = int(os.environ.get("TREND_ALLOW_GLOBAL", "0"))   # how many non-Ethiopian social items may pass per scan
+_TREND_PLATFORMS = ["TikTok", "YouTube", "X (Twitter)", "Facebook pages and Telegram channels", "Instagram"]
 TREND_FOCUS = {
-    "media": ("what Ethiopians and the world are searching and watching on TikTok, YouTube, X (Twitter), Instagram, Facebook and Telegram TODAY: "
-              "awards and events happening now (with winners per category), viral videos, songs, remixes, challenges, memes, creators, "
-              "Ethiopia-related trends first, then global trends and new AI/tech launches people are testing"),
+    "media": ("ETHIOPIA ONLY. What is happening inside Ethiopia and among Ethiopians TODAY, as seen on social platforms: Ethiopian TikTok trends, "
+              "challenges, creators and viral videos; Ethiopian YouTube channels' new or viral videos; hot posts of Ethiopian Facebook pages and "
+              "Telegram channels (news pages, Tikvah, Sheger, Gursha, Fana, EBC, ENA, Addis Standard, Borkena); Ethiopian hashtags and debates on X; "
+              "Ethiopian musicians, comedians, film and award results; Addis Ababa and regional-city happenings (power/water notices, transport, "
+              "fuel and food prices, exam results, university and school news, events, festivals, sports); government, parliament and ministry "
+              "announcements being discussed online; Ethiopian diaspora stories; things Ethiopians are searching for right now"),
     "sport": ("football on social platforms and live-score sites TODAY: latest results and goalscorers (Premier League, Champions League, La Liga, "
               "Serie A, Bundesliga, Walias/Ethiopian league), updated league tables with points, OFFICIAL or confirmed transfers only, "
               "and what Ethiopian fans (Arsenal/Man United/Chelsea/Liverpool communities) are reacting to on X, TikTok and Instagram"),
@@ -1770,28 +1784,58 @@ TREND_PROMPT = (
     "You are the ORIGINAL-NEWS desk of an Ethiopian media brand. News outlets are NOT the only source: find what people are talking about "
     "RIGHT NOW on social platforms and turn it into news that outlets may not have written yet.\n"
     "Search the web now for the last {hours} hours: {focus}\n"
+    "{platform_note}"
+    "Search in AMHARIC and ENGLISH (use Amharic keywords such as ኢትዮጵያ, አዲስ አበባ, ቲክቶክ, ትሬንድ, ዛሬ, ዜና).\n"
+    "{ethiopia_rule}"
     "Look for: (a) events happening today that people search for - e.g. an awards night: who won in each category; (b) trending videos, songs, "
-    "remixes, challenges and creators; (c) viral debates and reactions; (d) results, tables and confirmed transfers in football.\n"
+    "remixes, challenges and creators; (c) viral debates and reactions; (d) announcements and incidents that many Ethiopians are discussing.\n"
     "RULES: every item MUST contain concrete facts found in the search results (names, categories, scores, points, numbers, dates) - NEVER invent. "
-    "If results exist (winners, scores, rankings) put the key results in the summary. Ethiopian audience first. "
+    "If results exist (winners, scores, rankings) put the key results in the summary. "
     "No hate or ethnic/religious conflict, no gossip about private people, no unconfirmed rumours.\n"
     "Return {n} items, ONE per line, in EXACTLY this format (English):\n"
     "STORY|<importance 1-10>|<headline, max 14 words>|<platform and source names, comma separated>|<two sentences with the key facts and results>\n"
     "Importance 8-10 = happening today and widely searched."
 )
+_ETHIOPIA_RULE = ("ETHIOPIA-ONLY RULE: every item must be about Ethiopia, Ethiopians, Ethiopian creators/artists/athletes, the Ethiopian diaspora, or "
+                  "something that directly affects people in Ethiopia. NO global tech/AI/celebrity/foreign news - if Ethiopia is not clearly in the item, leave it out.\n")
+_ET_MARKERS = re.compile(
+    r"ethiopi|addis|abyssinia|oromia|amhara|tigray|sidama|afar\b|somali region|gambela|benishangul|dire dawa|hawassa|adama|bahir dar|mekelle|"
+    r"gondar|jimma|harar|bishoftu|dessie|axum|lalibela|ethio|habesha|walia|birr\b|tikvah|sheger|fana|ebc\b|ena\b|"
+    r"ኢትዮ|አዲስ አበባ|አማራ|ኦሮሚያ|ትግራይ|ሲዳማ|አፋር|ሶማሌ|ጋምቤላ|ቤኒሻንጉል|ድሬዳዋ|ሐዋሳ|ሀዋሳ|አዳማ|ባህር ዳር|መቀሌ|ጎንደር|ጅማ|ሐረር|ቢሾፍቱ|ደሴ|አክሱም|ላሊበላ|ሐበሻ|ብር\b|ዋልያ", re.I)
 
 
-def social_trend_scan(brand="media", n=5):
-    """Grounded Gemini search for social-platform trends -> original stories (origin='social')."""
+def _is_ethiopia_story(s):
+    return bool(_ET_MARKERS.search(f"{s.get('title', '')} {s.get('summary', '')} {s.get('outlets', '')}"))
+
+
+def social_trend_scan(brand="media", n=7):
+    """Grounded Gemini search for social-platform trends -> original stories (origin='social'). Media desk is Ethiopia-only."""
+    plat_note, eth_rule = "", ""
+    if brand == "media":
+        plat = _TREND_PLATFORMS[_trend_rot["media"] % len(_TREND_PLATFORMS)]
+        _trend_rot["media"] += 1
+        plat_note = f"Emphasis for this round: {plat} (but include other platforms if something bigger is trending).\n"
+        eth_rule = _ETHIOPIA_RULE
     prompt = (TREND_PROMPT.replace("{now_eat}", addis_now().strftime("%Y-%m-%d %H:%M"))
               .replace("{now_utc}", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"))
-              .replace("{hours}", "24").replace("{n}", str(n)).replace("{focus}", TREND_FOCUS.get(brand, TREND_FOCUS["media"])))
+              .replace("{hours}", "24").replace("{n}", str(n)).replace("{focus}", TREND_FOCUS.get(brand, TREND_FOCUS["media"]))
+              .replace("{platform_note}", plat_note).replace("{ethiopia_rule}", eth_rule))
     try:
         text, sources, _ = gemini_generate(
             [{"role": "user", "parts": [{"text": prompt}]}],
-            system="You are a precise social-media trend researcher. Use only facts found in search results. Follow the output format strictly.",
+            system="You are a precise social-media trend researcher for Ethiopia. Use only facts found in search results. Follow the output format strictly.",
             grounding=True, temperature=0.3, max_tokens=4096)
         found = parse_story_lines(text)
+        if brand == "media":
+            kept, foreign = [], 0
+            for s in found:
+                if _is_ethiopia_story(s):
+                    kept.append(s)
+                elif foreign < TREND_ALLOW_GLOBAL and int(s.get("importance", 0)) >= 9:
+                    foreign += 1
+                    kept.append(s)
+            log.info("social trend scan (media): %d found, %d kept after Ethiopia filter", len(found), len(kept))
+            found = kept
         for s in found:
             s["origin"] = "social"
             s["importance"] = min(10, int(s.get("importance", 6)) + 1)
@@ -1883,7 +1927,7 @@ def build_image_prompt(scene, brand="media", segment=None):
     if not scene or re.search(r"[ሀ-፼]", scene):
         key = segment if segment in ("coffee", "bego") else brand
         scene = IMAGE_FALLBACKS.get(key, IMAGE_FALLBACKS["media"])
-    return (scene[:420].rstrip(" ,.") + ", " + IMAGE_STYLE)[:640]
+    return (scene[:270].rstrip(" ,.") + ", " + IMAGE_STYLE)[:540]
 
 
 def pollinations_url(prompt, model="flux"):
@@ -1902,6 +1946,19 @@ def fetch_image(prompt, brand="media", segment=None):
             return gen_gemini_image(prompt, aspect="3:4", timeout=25), True
         except Exception as e:
             log.info("fetch_image: Gemini failed: %s", short_reason(e, 120))
+    _cf_acc, _cf_tok = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip(), os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    if _cf_acc and _cf_tok:
+        try:
+            rc = requests.post(f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/run/@cf/black-forest-labs/flux-1-schnell",
+                               headers={"Authorization": f"Bearer {_cf_tok}"}, json={"prompt": prompt[:2000], "steps": 6}, timeout=30)
+            if rc.status_code == 200:
+                b64 = ((rc.json().get("result") or {}).get("image") or "")
+                data = base64.b64decode(b64) if b64 else b""
+                if data and _valid_image(data, "image/jpeg"):
+                    return data, True
+            log.info("fetch_image: Cloudflare HTTP %s", rc.status_code)
+        except Exception as e:
+            log.info("fetch_image: Cloudflare failed: %s", short_reason(e, 120))
     try:
         r = requests.get(pollinations_url(prompt), timeout=20)
         if r.status_code == 200 and _valid_image(r.content, r.headers.get("Content-Type", "")):
@@ -2493,11 +2550,13 @@ def _fb_clean(s):
     return s
 
 
-def _fb_request(method, path, params=None, data=None, files=None, timeout=90, brand="media"):
+def _fb_request(method, path, params=None, data=None, files=None, timeout=90, brand="media", own_comment=False):
     p = path.strip("/").lower()
     if "comment" in p:
-        raise FBError("blocked by no-commenting policy")
-    if method == "POST" and p.split("/")[-1] not in ("photos", "feed", "videos"):
+        # Only the Page's own first-comment on its own fresh post is allowed (never replies / reading others' comments)
+        if not (own_comment and method == "POST" and re.fullmatch(r"\d+(?:_\d+)?/comments", p)):
+            raise FBError("blocked by no-commenting policy")
+    elif method == "POST" and p.split("/")[-1] not in ("photos", "feed", "videos"):
         raise FBError(f"blocked: POST not allowed on {p}")
     token = BRANDS[brand]["fb_token"]
     url = f"{FB_GRAPH}/{path.strip('/')}"
@@ -2545,6 +2604,9 @@ def _fb_clean_caption(post):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
+FB_TG_LINK_COMMENT = os.environ.get("FB_TG_LINK_COMMENT", "0") == "1"   # links hurt reach -> off by default
+
+
 def fb_publish(post, image_bytes=None, brand="media"):
     pid = BRANDS[brand]["fb_id"]
     clean_post = _fb_clean_caption(post) or post
@@ -2554,11 +2616,11 @@ def fb_publish(post, image_bytes=None, brand="media"):
     else:
         js = _fb_request("POST", f"{pid}/feed", data={"message": clean_post}, brand=brand)
     post_id = js.get("post_id") or js.get("id")
-    if post_id and BRANDS[brand].get("tg_link"):
+    if post_id and BRANDS[brand].get("tg_link") and FB_TG_LINK_COMMENT:
         try:
             _fb_request("POST", f"{post_id}/comments", data={
                 "message": f"🔗 ፈጣን እና ታማኝ መረጃ በ Telegram ለማግኘት ይቀላቀሉን 👇\n{BRANDS[brand]['tg_link']}"
-            }, brand=brand)
+            }, brand=brand, own_comment=True)
         except Exception as _fce:
             log.info("fb first-comment tg link skipped: %s", short_reason(_fce, 80))
     return post_id
@@ -2582,12 +2644,13 @@ def fb_comment_extra_photos(fb_post_id, raw_photos, headline="", brand="media"):
     extras = [u for u in raw_photos[1:6] if u]
     if not extras:
         return 0
+    _h = (headline or "")[:45]
     captions = [
-        f"📸 ከዚህ ዜና ጋር የተያያዘ ተጨማሪ ምስል ይመልከቱ — ሀሳብዎን ከታች ያጋሩን 👇",
-        f"🔍 ተጨማሪ እይታ ({headline[:45]}) — ምን ይመስልዎታል?",
-        "📷 ቀጣይ ምስል 👇",
-        "📸 ተጨማሪ ማስረጃ ምስል 👇",
-        "✨ ሙሉውን ዝርዝር ለማየት ይቀላቀሉን 👇",
+        "📸 ተጨማሪ ምስል — ይህን ዜና እንዴት ያዩታል? ሃሳብዎን ከታች ይጻፉልን 👇",
+        f"🔍 ከ«{_h}» ዜና ሌላ እይታ — ምን ይሰማዎታል? 💬" if _h else "🔍 ሌላ እይታ — ምን ይሰማዎታል? 💬",
+        "📷 ቀጣዩ ምስል — እርስዎ ምን ያስባሉ? ሌሎችም እንዲያዩት ሼር ያድርጉ 🔁",
+        "📸 ተጨማሪ ምስል — ለወዳጆችዎ ያጋሩት 👇",
+        "✨ ሙሉውን ዝርዝር ለማየት በ Telegram ይቀላቀሉን 👇",
     ]
     posted = 0
     for idx, url in enumerate(extras):
@@ -2599,10 +2662,10 @@ def fb_comment_extra_photos(fb_post_id, raw_photos, headline="", brand="media"):
                                  files={"source": (f"extra-{idx+1}.jpg", raw, "image/jpeg")}, timeout=60, brand=brand)
                 att_id = up.get("id")
                 if att_id:
-                    _fb_request("POST", f"{fb_post_id}/comments", data={"message": msg, "attachment_id": att_id}, brand=brand)
+                    _fb_request("POST", f"{fb_post_id}/comments", data={"message": msg, "attachment_id": att_id}, brand=brand, own_comment=True)
                     posted += 1
                     continue
-            _fb_request("POST", f"{fb_post_id}/comments", data={"message": msg, "attachment_url": url}, brand=brand)
+            _fb_request("POST", f"{fb_post_id}/comments", data={"message": msg, "attachment_url": url}, brand=brand, own_comment=True)
             posted += 1
         except Exception as _ce:
             log.info("fb extra photo comment skipped (%s): %s", idx + 1, short_reason(_ce, 80))
@@ -4103,8 +4166,9 @@ HUNT_FOCUS = {
               "Ethiopian fan communities, plus Ethiopian athletics. EXCLUDE obscure women's club transfers."),
 }
 
-PRIORITY_TOPICS = ("economy", "tech", "addis", "diplomacy", "social", "culture", "coffee")
+PRIORITY_TOPICS = ("economy", "politics", "tech", "addis", "diplomacy", "social", "culture", "coffee")
 TOPIC_DESK = {
+    "politics": "Politics & Governance (peaceful, factual): House of Peoples' Representatives sessions and PM Q&A, Council of Ministers decisions, new laws/proclamations, NEBE and party statements, Federal Supreme Court, regional councils",
     "economy": "Economy, NBE, Ministries & Business: National Bank (NBE), Finance/Trade/Agriculture/Revenue/Labor ministries, birr, banks, jobs",
     "tech": "ALL AI, Software & Tech Launches: ANY new AI model/tool/app/software/hardware announcement worldwide (OpenAI, Gemini, Claude, DeepSeek, Grok, Qwen, Mistral, Runway, Cursor, Meta, Apple, Google, Microsoft) + Ethio Telecom, Telebirr, MInT, startups",
     "addis": "Addis Ababa, Utilities & Public Alerts: EEU power outage schedules, AAWSA water notices, roads, Immigration/Passport, Ethiopian Airlines, Mayor",
@@ -5940,6 +6004,9 @@ def _sc_icon(d, kind, cx, cy, s):
             for j in range(2):
                 x0, y0 = cx - s + 3 + i * q, cy - s + j * q
                 d.rectangle([x0, y0, x0 + q - 1, y0 + q - 1], fill=w if (i + j) % 2 == 0 else (255, 255, 255, 110))
+    elif kind == "table":
+        for i in range(3):
+            d.rounded_rectangle([cx - s, cy - s + i * (s - 1), cx + s, cy - s + i * (s - 1) + 4], radius=2, fill=w)
     elif kind == "pre":
         d.ellipse([cx - s, cy - s, cx + s, cy + s], outline=w, width=3)
         d.line([(cx, cy), (cx, cy - s + 5)], fill=w, width=3)
@@ -6037,7 +6104,7 @@ def compose_score_card(title, m, line1="", line2="", bg_bytes=None):
         # ---- scoreboard: crests + score + team names
         cy, cr = 865, 78
         for cx, logo in ((235, m.get("home_logo")), (W - 235, m.get("away_logo"))):
-            d.ellipse([cx - cr - 12, cy - cr - 12, cx + cr + 12, cy + cr + 12], fill=(20, 21, 24, 175), outline=(255, 255, 255, 38), width=2)
+            d.ellipse([cx - cr - 12, cy - cr - 12, cx + cr + 12, cy + cr + 12], fill=(26, 28, 32, 255), outline=(66, 71, 78, 255), width=2)
             crest = _fetch_crest(logo)
             if crest:
                 c = crest.copy()
@@ -6136,7 +6203,12 @@ def push_sport_alert(kind, m, headline, body, card_title=None, line1="", line2="
         log.warning("sport alert %s failed: %s", kind, short_reason(e, 120))
 
 
+SPORT_CARD_KINDS = {k.strip() for k in os.environ.get("SPORT_CARD_KINDS", "ft").split(",") if k.strip()}
+
+
 def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", line2="", tags_extra=""):
+    if kind not in SPORT_CARD_KINDS:
+        card_title = None  # goals / half-time: fast text-only post; only the final result gets a poster
     if in_quiet_hours() and kind in ("goal", "pre", "ht"):
         return
     today = addis_now().strftime("%Y-%m-%d")
@@ -6220,7 +6292,9 @@ def espn_standings(league="eng.1", top=10):
                     stats = {s.get("name"): (s.get("value") if s.get("value") is not None else s.get("displayValue"))
                              for s in (e.get("stats") or []) if s.get("name")}
                     if team:
+                        _lg = (e.get("team") or {}).get("logos") or []
                         rows.append({
+                            "logo": ((e.get("team") or {}).get("logo") or (_lg[0].get("href") if _lg and isinstance(_lg[0], dict) else "") or ""),
                             "rank": _safe_int(stats.get("rank"), len(rows) + 1),
                             "team": team,
                             "gp": _safe_int(stats.get("gamesPlayed"), 0),
@@ -6235,8 +6309,8 @@ def espn_standings(league="eng.1", top=10):
     return []
 
 
-def format_standings_post(league="eng.1", top=10):
-    rows = espn_standings(league, top=top)
+def format_standings_post(league="eng.1", top=10, rows=None):
+    rows = rows if rows is not None else espn_standings(league, top=top)
     if not rows:
         return None
     lg_am = LEAGUE_AM.get(league, ESPN_LEAGUES.get(league, league))
@@ -6247,6 +6321,111 @@ def format_standings_post(league="eng.1", top=10):
         lines.append(f"{i}. {team_am(r['team'])} — {r['pts']} ነጥብ ({r['gp']} ጨዋታ | GD {gd})")
     lines += ["", "📌 ምንጭ፡ ESPN / Sekela Sport", brand_footer("sport"), f"{lg_tag} #SekelaSport #ሰከላስፖርት"]
     return "\n".join(lines), f"የ{lg_am} የደረጃ ሰንጠረዥ"
+
+
+_STANDINGS_IMG_LEAGUES = ("eng.1", "esp.1", "ger.1", "ita.1", "fra.1", "uefa.champions")
+_standings_img_day = {"date": "", "count": 0}
+
+
+def compose_standings_card(league, rows):
+    """1080x1350 Sekela Sport v6 points-table poster (top 10): crests, Amharic names, played / goal difference / points."""
+    if not PIL_OK or not rows:
+        return None
+    eth = find_ethiopic_font()
+    if not eth:
+        return None
+    CHARCOAL, ACCENT = (20, 21, 24), (0, 135, 81)
+    try:
+        W, H = 1080, 1350
+        margin = 54
+        f_e = lambda sz: ImageFont.truetype(eth, sz)
+        canvas = Image.new("RGBA", (W, H), CHARCOAL + (255,))
+        glow = Image.new("RGBA", (W, 420), (0, 0, 0, 0))
+        gp = glow.load()
+        for y in range(420):
+            a = int(70 * (1.0 - y / 420.0) ** 1.6)
+            for x in range(W):
+                gp[x, y] = ACCENT + (a,)
+        canvas.alpha_composite(glow, (0, 0))
+        d = ImageDraw.Draw(canvas, "RGBA")
+        d.rectangle([0, 0, W, 8], fill=ACCENT + (255,))
+
+        brand_am = BRANDS["sport"].get("name_am", "ሰከላ ስፖርት")
+        f_top_e, f_top_l = f_e(26), _latin_font(24)
+        top_tw = int(_measure(brand_am, f_top_e, f_top_l))
+        d.rounded_rectangle([50, 34, 50 + top_tw + 32, 82], radius=12, fill=(16, 18, 22, 185))
+        d.rounded_rectangle([50, 34, 58, 82], radius=4, fill=ACCENT + (255,))
+        _draw_mixed(d, 70, 68, brand_am, f_top_e, f_top_l, (255, 255, 255, 255))
+        s_e, s_l = f_e(27), _latin_font(25)
+        label = "የነጥብ ደረጃ"
+        px0 = 50 + top_tw + 32 + 14
+        st_w = int(_measure(label, s_e, s_l)) + 36 + 44
+        d.rounded_rectangle([px0, 34, px0 + st_w, 82], radius=12, fill=ACCENT + (255,))
+        _sc_icon(d, "table", px0 + 28, 58, 11)
+        _draw_mixed(d, px0 + 62, 68, label, s_e, s_l, (255, 255, 255, 255))
+
+        lg_name = LEAGUE_AM.get(league, ESPN_LEAGUES.get(league, league))
+        fs = 84
+        while fs > 44 and _measure(lg_name, f_e(fs), _latin_font(fs)) > W - 2 * margin:
+            fs -= 4
+        _draw_bold_shadow(d, margin, 196, lg_name, f_e(fs), _latin_font(fs), (255, 255, 255, 255))
+        eat = addis_now()
+        sub = f"{WEEKDAY_AM[eat.weekday()]} {eat.strftime('%d %b')} · Top {len(rows)}"
+        _draw_mixed(d, margin, 246, sub, f_e(28), _latin_font(26), (170, 178, 190, 255))
+
+        # column headers
+        c_gp, c_gd, c_pt = 668, 806, W - margin
+        hf_e, hf_l = f_e(23), _latin_font(22)
+        for txt_, cx_, right in (("ጨዋታ", c_gp, False), ("ልዩነት", c_gd, False), ("ነጥብ", c_pt, True)):
+            w_ = _measure(txt_, hf_e, hf_l)
+            _draw_mixed(d, (cx_ - w_) if right else (cx_ - w_ / 2.0), 298, txt_, hf_e, hf_l, (150, 158, 170, 255))
+        d.line([(margin, 312), (W - margin, 312)], fill=(62, 66, 72, 255), width=2)
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            crests = list(ex.map(lambda r: _fetch_crest(r.get("logo")), rows[:10]))
+        y0, row_h = 322, 90
+        for i, r in enumerate(rows[:10]):
+            y = y0 + i * row_h
+            if i % 2 == 0:
+                d.rounded_rectangle([margin - 14, y, W - margin + 14, y + row_h - 8], radius=16, fill=(30, 32, 36, 255))
+            cy_ = y + (row_h - 8) // 2
+            top4 = i < 4 and league in _STANDINGS_IMG_LEAGUES
+            d.ellipse([margin + 2, cy_ - 22, margin + 46, cy_ + 22], fill=(ACCENT + (255,)) if top4 else (58, 63, 70, 255))
+            num = str(r.get("rank", i + 1))
+            f_n = _latin_font(28)
+            d.text((margin + 24, cy_ + 10), num, font=f_n, fill=(255, 255, 255, 255), anchor="ms")
+            cr = crests[i]
+            if cr:
+                c = cr.copy()
+                c.thumbnail((56, 56), Image.LANCZOS)
+                canvas.paste(c, (margin + 70 + (56 - c.size[0]) // 2, cy_ - c.size[1] // 2), c)
+            name = team_am(r["team"])
+            nfs = 36
+            while nfs > 22 and _measure(name, f_e(nfs), _latin_font(nfs)) > 380:
+                nfs -= 2
+            _draw_mixed(d, margin + 146, cy_ + 12, name, f_e(nfs), _latin_font(nfs), (255, 255, 255, 255))
+            f_s = _latin_font(30)
+            d.text((c_gp, cy_ + 11), str(r.get("gp", 0)), font=f_s, fill=(200, 206, 214, 255), anchor="ms")
+            gd = int(r.get("gd", 0))
+            d.text((c_gd, cy_ + 11), f"+{gd}" if gd > 0 else str(gd), font=f_s,
+                   fill=(70, 200, 130, 255) if gd > 0 else ((235, 90, 90, 255) if gd < 0 else (200, 206, 214, 255)), anchor="ms")
+            d.text((c_pt, cy_ + 15), str(r.get("pts", 0)), font=_latin_font(46), fill=(255, 255, 255, 255), anchor="rs")
+
+        handle = BRANDS["sport"].get("tg_handle", "@SekelaSportET")
+        f_foot_lat, f_foot_eth = _latin_font(22), f_e(24)
+        d.ellipse([margin, H - 54, margin + 28, H - 26], fill=(42, 171, 238, 255))
+        d.polygon([(margin + 6, H - 40), (margin + 21, H - 47), (margin + 17, H - 33), (margin + 12, H - 38)], fill=(255, 255, 255, 255))
+        d.ellipse([margin + 36, H - 54, margin + 64, H - 26], fill=(24, 119, 242, 255))
+        d.text((margin + 46, H - 51), "f", font=_latin_font(21), fill=(255, 255, 255, 255))
+        d.text((margin + 76, H - 51), handle, font=f_foot_lat, fill=(195, 202, 215, 255))
+        rw = int(_measure(brand_am, f_foot_eth, f_foot_lat))
+        _draw_mixed(d, W - margin - rw, H - 31, brand_am, f_foot_eth, f_foot_lat, (195, 202, 215, 255))
+        out = io.BytesIO()
+        canvas.convert("RGB").save(out, "JPEG", quality=92, optimize=True)
+        return out.getvalue()
+    except Exception as e:
+        log.warning("standings card failed: %s", e)
+        return None
 
 
 _standings_sent = set()
@@ -6264,9 +6443,16 @@ def _maybe_push_standings(lg, matches):
         return
     _standings_sent.add((lg, day))
     post, headline = res
-    d = {"post": post, "headline": headline, "image": None, "card": False, "sources": [("ESPN", "https://www.espn.com/soccer/")],
+    card = None
+    if _standings_img_day["date"] != day:
+        _standings_img_day.update(date=day, count=0)
+    if lg in _STANDINGS_IMG_LEAGUES and _standings_img_day["count"] < int(os.environ.get("SPORT_STANDINGS_CARD_PER_DAY", "2")):
+        card = compose_standings_card(lg, espn_standings(lg, top=10))
+        if card:
+            _standings_img_day["count"] += 1
+    d = {"post": post, "headline": headline, "image": card, "card": bool(card), "sources": [("ESPN", "https://www.espn.com/soccer/")],
          "brand": "sport", "pkg": {}, "facts": "", "bg": None, "real": False, "unverified": False, "fixed": True,
-         "text_only": True, "topic": "standings"}
+         "text_only": card is None, "topic": "standings"}
     present_draft(OWNER_ID, "", d, f"📊 የ{LEAGUE_AM.get(lg, lg)} አዲስ የደረጃ ሰንጠረዥ ዝግጁ ነው")
 
 
@@ -6754,6 +6940,7 @@ def fb_video_publish(path, caption, brand="sport"):
     pid = BRANDS[brand]["fb_id"]
     with open(path, "rb") as f:
         data = f.read()
+    caption = _fb_clean_caption(caption) or caption  # links / footer reduce Facebook reach
     js = _fb_request("POST", f"{pid}/videos", data={"description": caption, "published": "true"},
                      files={"source": ("clip.mp4", data, "video/mp4")}, timeout=600, brand=brand)
     return js.get("id")
@@ -9058,13 +9245,16 @@ def cmd_table(message):
     arg = parts[1].lower() if len(parts) > 1 else (cmd0[5:] if cmd0.startswith("table") and len(cmd0) > 5 else "epl")
     league = TABLE_ALIASES.get(arg, arg if "." in arg else "eng.1")
     ack = send_progress(message.chat.id, "📊 የደረጃ ሰንጠረዥ እና ነጥቦችን እያመጣሁ ነው...")
-    res = format_standings_post(league, top=10)
+    rows = espn_standings(league, top=10)
+    res = format_standings_post(league, top=10, rows=rows)
     if not res:
         deliver(message.chat.id, ack, "ሄኖክ፣ የደረጃ ሰንጠረዡን አሁን ማምጣት አልቻልኩም 😕 (ለምሳሌ: `/table epl`, `/table laliga`, `/table ucl`)")
         return
     post, headline = res
-    bg = _fallback_backdrop(brand="sport")
-    card = compose_card(bg, headline, badge="ሰከላ ስፖርት", ai=False, brand="sport")
+    card = compose_standings_card(league, rows)
+    bg = None if card else _fallback_backdrop(brand="sport")
+    if not card and bg:
+        card = compose_card(bg, headline, badge="ሰከላ ስፖርት", ai=False, brand="sport")
     d = {"post": post, "headline": headline, "image": card or bg, "card": bool(card),
          "sources": [("ESPN", f"https://www.espn.com/soccer/standings/_/league/{league}")],
          "unverified": False, "brand": "sport", "pkg": {}, "facts": post, "bg": bg, "real": False, "is_ai": False}
