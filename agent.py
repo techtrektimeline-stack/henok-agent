@@ -1412,7 +1412,9 @@ NEWS_BRIEF = (
     "===HEADLINE===\n4-6 meaningful words. Natural, grammatically correct Amharic; "
     "one clear and compelling news angle (for AI/tech topics, prefer curiosity hooks like 'አዲሱ X ምንድነው?' or 'X ከ Y በምን ይለያል?'). "
     "No quotes, emoji or full stop. Do not translate an English headline literally.\n"
-    "===LEAD===\n1-2 punchy, scroll-stopping Amharic hook sentences (25-40 words total) opening with the sharpest tension, surprise, number, or real-life impact and holding back the key payoff so Facebook/Telegram readers tap 'See More'. "
+    "===LEAD===\n1-2 natural Amharic sentences (25-40 words total) forming a SCROLL-STOPPING HOOK: open with the single most surprising concrete fact, number, name or "
+    "open question taken from the story itself, create a curiosity gap and hold back the key payoff so Facebook/Telegram readers tap 'See More'. "
+    "Vary the opening style (surprising fact / question / contrast), avoid stale openers like 'ሰበር ዜና' unless it is truly breaking, never invent facts or use empty clickbait. "
     "Do not repeat the headline as a sentence.\n"
     "===CONTEXT===\n4-6 connected Amharic sentences (80-130 words). Each sentence must add a distinct fact, "
     "background detail, verified reaction or relevant next step (if [Outlet] tags appear, state overlapping facts once). Do not repeat the lead or recycle the same point. "
@@ -2078,6 +2080,23 @@ def _fit_panel(im, pw, ph, bg=(20, 21, 24)):
     return frame
 
 
+def _fill_panel(im, pw, ph):
+    """Fill the whole panel (zoom). Face-aware smart crop; extreme panoramas / tall screenshots are shown whole over a blurred copy."""
+    if im is None or pw <= 0 or ph <= 0:
+        return Image.new("RGB", (max(1, pw), max(1, ph)), (20, 21, 24))
+    im = im.convert("RGB")
+    sw, sh = im.size
+    r_src, r_dst = sw / float(max(1, sh)), pw / float(ph)
+    visible = (r_dst / r_src) if r_src > r_dst else (r_src / r_dst)
+    if visible >= 0.55:
+        return _smart_cover(im, pw, ph)
+    back = ImageEnhance.Brightness(_smart_cover(im, pw, ph).filter(ImageFilter.GaussianBlur(26))).enhance(0.55)
+    scale = min(pw / float(sw), ph / float(sh))
+    fg = im.resize((max(1, int(sw * scale)), max(1, int(sh * scale))), Image.LANCZOS)
+    back.paste(fg, ((pw - fg.size[0]) // 2, (ph - fg.size[1]) // 2))
+    return back
+
+
 def _compose_photo_collage(photo_bytes_list, width=1080, height=918):
     """Blends 2-4 real photos directly into the 1080x918 upper photo zone (no double-scaling in compose_card)."""
     if not PIL_OK or len(photo_bytes_list) < 2:
@@ -2091,21 +2110,21 @@ def _compose_photo_collage(photo_bytes_list, width=1080, height=918):
         n = len(ims)
         if n == 2:
             w1 = (W - gap) // 2
-            canvas.paste(_fit_panel(ims[0], w1, top_h), (0, 0))
-            canvas.paste(_fit_panel(ims[1], W - w1 - gap, top_h), (w1 + gap, 0))
+            canvas.paste(_fill_panel(ims[0], w1, top_h), (0, 0))
+            canvas.paste(_fill_panel(ims[1], W - w1 - gap, top_h), (w1 + gap, 0))
         elif n == 3:
             h1 = int(top_h * 0.54)
             h2 = top_h - h1 - gap
             w2 = (W - gap) // 2
-            canvas.paste(_fit_panel(ims[0], W, h1), (0, 0))
-            canvas.paste(_fit_panel(ims[1], w2, h2), (0, h1 + gap))
-            canvas.paste(_fit_panel(ims[2], W - w2 - gap, h2), (w2 + gap, h1 + gap))
+            canvas.paste(_fill_panel(ims[0], W, h1), (0, 0))
+            canvas.paste(_fill_panel(ims[1], w2, h2), (0, h1 + gap))
+            canvas.paste(_fill_panel(ims[2], W - w2 - gap, h2), (w2 + gap, h1 + gap))
         else:
             w2, h2 = (W - gap) // 2, (top_h - gap) // 2
-            canvas.paste(_fit_panel(ims[0], w2, h2), (0, 0))
-            canvas.paste(_fit_panel(ims[1], W - w2 - gap, h2), (w2 + gap, 0))
-            canvas.paste(_fit_panel(ims[2], w2, top_h - h2 - gap), (0, h2 + gap))
-            canvas.paste(_fit_panel(ims[3], W - w2 - gap, top_h - h2 - gap), (w2 + gap, h2 + gap))
+            canvas.paste(_fill_panel(ims[0], w2, h2), (0, 0))
+            canvas.paste(_fill_panel(ims[1], W - w2 - gap, h2), (w2 + gap, 0))
+            canvas.paste(_fill_panel(ims[2], w2, top_h - h2 - gap), (0, h2 + gap))
+            canvas.paste(_fill_panel(ims[3], W - w2 - gap, top_h - h2 - gap), (w2 + gap, h2 + gap))
         canvas = ImageEnhance.Contrast(canvas).enhance(1.05)
         out = io.BytesIO()
         canvas.save(out, "JPEG", quality=92)
@@ -2412,10 +2431,10 @@ def compose_card(bg_bytes, headline, badge=None, ai=True, width=1080, height=135
     if not eth_path:
         return None
     CHARCOAL = (20, 21, 24)
-    accents = {"media": (200, 16, 46), "sport": (0, 135, 81), "coffee": (200, 125, 50), "bego": (214, 175, 62), "day": (204, 142, 24)}
-    sub_labels = {"media": "MEDIA", "sport": "SPORT", "coffee": "COFFEE", "bego": "BEGO", "day": "DAY"}
-    default_badges = {"media": "ሰከላ ዜና", "sport": "ሰከላ ስፖርት", "coffee": "ሰከላ ኮፊ ታይም", "bego": "ሰከላ በጎ", "day": "ሰከላ ዳይ | Sekela Day"}
-    key = segment if segment in ("coffee", "bego", "day") else brand
+    accents = {"media": (200, 16, 46), "sport": (0, 135, 81), "coffee": (200, 125, 50), "bego": (214, 175, 62)}
+    sub_labels = {"media": "MEDIA", "sport": "SPORT", "coffee": "COFFEE", "bego": "BEGO"}
+    default_badges = {"media": "ሰከላ ዜና", "sport": "ሰከላ ስፖርት", "coffee": "ሰከላ ኮፊ ታይም", "bego": "ሰከላ በጎ"}
+    key = segment if segment in ("coffee", "bego") else brand
     accent = accents.get(key, accents["media"])
     sub_en = sub_labels.get(key, "MEDIA")
     badge_txt = badge or default_badges.get(key, "ሰከላ ዜና")
@@ -2441,12 +2460,21 @@ def compose_card(bg_bytes, headline, badge=None, ai=True, width=1080, height=135
         hy = H - 132 - total_text_h
         pill_y = hy - 64
 
-        # Keep the complete real photo visible in the upper 68% without cropping faces or text
+        # Real photo zoomed to fill the whole upper 68% (down to the brand label) - face-aware crop, no empty bands
         src_im = Image.open(io.BytesIO(bg_bytes)).convert("RGB")
-        photo = _fit_panel(src_im, W, int(H * 0.68), CHARCOAL)
+        panel_h = min(int(H * 0.80), max(int(H * 0.68), pill_y))   # photo runs right down to the brand label
+        photo = _fill_panel(src_im, W, panel_h)
         photo = ImageEnhance.Color(photo).enhance(1.12)
         photo = ImageEnhance.Contrast(photo).enhance(1.08)
         photo = ImageEnhance.Sharpness(photo).enhance(1.10).convert("RGBA")
+        fade_h = 170   # soft cosine feather so the zoomed photo melts into the charcoal (no hard edge)
+        fmask = Image.new("L", (W, panel_h), 0)
+        fp = fmask.load()
+        for _y in range(panel_h - fade_h, panel_h):
+            _a = int(255 * 0.5 * (1.0 - math.cos(math.pi * (_y - (panel_h - fade_h)) / float(fade_h))))
+            for _x in range(W):
+                fp[_x, _y] = _a
+        photo = Image.composite(Image.new("RGBA", (W, panel_h), CHARCOAL + (255,)), photo, fmask)
         canvas.paste(photo, (0, 0))
 
         scrim = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -2770,30 +2798,126 @@ def fb_analytics_text(brand="media", metrics=None):
 # ----------------------------------------------------------------------------
 # Post package: guaranteed 1080x1350 card + copy -> preview -> approval -> TG + FB
 # ----------------------------------------------------------------------------
-NEWS_ALLOW_AI_IMAGE = os.environ.get("NEWS_ALLOW_AI_IMAGE", "0") == "1"
+NEWS_EXTRA_PHOTOS = os.environ.get("NEWS_EXTRA_PHOTOS", "1") != "0"
+CARD_COLLAGE = os.environ.get("CARD_COLLAGE", "1") != "0"
+_news_img_cache, _news_items_cache = {}, {}
 
 
-def _resolve_card_bg(pkg_image, brand, segment, photo_urls=None, story_image=None, sources=None, custom_photo=None, extra_images=None, topic_query=None):
-    """Priority: 1) custom_photo -> 2) real source/article photo -> 3) real news photo search (Bing/Google News) ->
-    4) Clean Branded Backdrop for news (NO fake AI images unless NEWS_ALLOW_AI_IMAGE=1 or coffee/bego/day)."""
+def _rel_tokens(text):
+    return {w.lower() for w in re.findall(r"[A-Za-z]{4,}", text or "")} | set(re.findall(r"[\u1200-\u135A]{3,}", text or ""))
+
+
+def _news_story_items(query):
+    """[(title, publisher_url)] for a story from Bing News RSS, then Google News RSS (cached 10 min)."""
+    from urllib.parse import unquote, quote_plus
+    hit = _news_items_cache.get(query)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    items = []
+    try:
+        r = requests.get("https://www.bing.com/news/search", params={"q": query[:110], "format": "rss", "mkt": "en-US"},
+                         headers=_PHOTO_HEADERS, timeout=8)
+        if r.status_code == 200:
+            for chunk in r.text.split("<item>")[1:10]:
+                tt = re.search(r"<title>(.*?)</title>", chunk, re.S)
+                ll = re.search(r"<link>(.*?)</link>", chunk, re.S)
+                if not (tt and ll):
+                    continue
+                link = html_lib.unescape(ll.group(1)).strip()
+                q = parse_qs(urlparse(link).query).get("url")
+                items.append((html_lib.unescape(tt.group(1)), unquote(q[0]) if q else link))
+    except Exception as e:
+        log.info("bing story search skipped: %s", short_reason(e, 80))
+    if len(items) < 4:
+        try:
+            r = requests.get(f"https://news.google.com/rss/search?q={quote_plus(query[:110] + ' when:2d')}&hl=en-US&gl=US&ceid=US:en",
+                             headers=_PHOTO_HEADERS, timeout=8)
+            if r.status_code == 200:
+                for chunk in r.text.split("<item>")[1:7]:
+                    tt = re.search(r"<title>(.*?)</title>", chunk, re.S)
+                    ll = re.search(r"<link>(.*?)</link>", chunk, re.S)
+                    u = _gnews_resolve(html_lib.unescape(ll.group(1)).strip()) if ll else None
+                    if tt and u:
+                        items.append((html_lib.unescape(tt.group(1)), u))
+        except Exception as e:
+            log.info("google story search skipped: %s", short_reason(e, 80))
+    _news_items_cache[query] = (time.time(), items)
+    if len(_news_items_cache) > 60:
+        for k in list(_news_items_cache)[:20]:
+            _news_items_cache.pop(k, None)
+    return items
+
+
+def _news_image_urls(query, want=3, exclude=()):
+    """REAL photos of the SAME story from other outlets (headline must share >=2 key words with the story). Returns image URLs."""
+    if want <= 0:
+        return []
+    qt = _rel_tokens(query)
+    if len(qt) < 3:
+        return []
+    items = [(ti, u) for ti, u in _news_story_items(query) if len(qt & _rel_tokens(ti)) >= 2][:8]
+    if not items:
+        return []
+
+    def _work(item):
+        try:
+            r = requests.get(item[1], headers=_PHOTO_HEADERS, timeout=8, allow_redirects=True)
+            if r.status_code != 200 or "html" not in r.headers.get("Content-Type", ""):
+                return None
+            page = r.text[:250000]
+            for rx in _META_IMG[:3]:
+                mm = rx.search(page)
+                if not mm:
+                    continue
+                img = urljoin(r.url, html_lib.unescape(mm.group(1)).strip())
+                if _BAD_IMG.search(img) or _LOGO_HINTS.search(img):
+                    continue
+                b = download_photo(img, referer=r.url)
+                if b and _image_quality_score(b) >= 35:
+                    return img, b
+        except Exception:
+            return None
+        return None
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        results = list(ex.map(_work, items))
+    out, sizes = [], set()
+    for res in results:
+        if not res or res[0] in exclude or res[0] in _used_photo_urls or len(res[1]) in sizes:
+            continue
+        out.append(res[0])
+        sizes.add(len(res[1]))
+        _news_img_cache[res[0]] = res[1]
+        _mark_photo_used(res[0])
+        if len(out) >= want:
+            break
+    if len(_news_img_cache) > 40:
+        for k in list(_news_img_cache)[:15]:
+            _news_img_cache.pop(k, None)
+    return out
+
+
+def _photo_bytes(url):
+    return _news_img_cache.get(url) or download_photo(url) or _fetch_img_bytes(url)
+
+
+def _resolve_card_bg(pkg_image, brand, segment, photo_urls=None, story_image=None, sources=None, custom_photo=None, extra_images=None,
+                     search_query=None):
+    """Priority: 1) custom_photo / real source photo -> 1b) real photo of the same story from other outlets -> 2) Imagen/Cloudflare/Pollinations -> 3) backdrop."""
     if custom_photo:
         return custom_photo, True, False
     real = find_real_photo(list(photo_urls or []) + [u for _, u in (sources or [])[:5]], story_image, topic_hint=pkg_image, extra_images=extra_images)
     if real:
         return real, True, False
-    q_search = _fold_ascii((topic_query or "").strip())
-    if q_search and len(q_search) >= 5:
+    if search_query and NEWS_EXTRA_PHOTOS:
         try:
-            real2 = _news_photo_search(q_search[:90])
-            if real2:
-                return real2, True, False
-        except Exception:
-            pass
-    allow_ai = NEWS_ALLOW_AI_IMAGE or segment in ("coffee", "bego", "day")
-    if allow_ai:
-        ai_bg, is_ai = fetch_image(build_image_prompt(pkg_image, brand, segment=segment), brand=brand, segment=segment)
-        if ai_bg:
-            return ai_bg, False, is_ai
+            _u = _news_image_urls(search_query, want=1)
+            if _u and _photo_bytes(_u[0]):
+                return _photo_bytes(_u[0]), True, False
+        except Exception as e:
+            log.info("same-story photo search skipped: %s", short_reason(e, 80))
+    ai_bg, is_ai = fetch_image(build_image_prompt(pkg_image, brand, segment=segment), brand=brand, segment=segment)
+    if ai_bg:
+        return ai_bg, False, is_ai
     return _fallback_backdrop(brand=brand, segment=segment), False, False
 
 
@@ -3190,15 +3314,37 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         rebuilt = assemble_news_post(fixed, facts or "", sources, unverified, brand, segment=segment)
         if rebuilt:
             pkg, (post, headline) = fixed, rebuilt
-    bg, is_real, is_ai = _resolve_card_bg(pkg.get("image"), brand, segment, photo_urls, story_image, sources, custom_photo, extra_images=extra_images, topic_query=topic)
+    _sq = (topic or "")[:110] if segment not in ("coffee", "bego") else None
+    bg, is_real, is_ai = _resolve_card_bg(pkg.get("image"), brand, segment, photo_urls, story_image, sources, custom_photo,
+                                          extra_images=extra_images, search_query=_sq)
     badge = COFFEE_BADGE if segment == "coffee" else (BEGO_BADGE if segment == "bego" else BRANDS[brand]["badge"])
-    card = compose_card(bg, headline, badge, ai=is_ai, brand=brand, segment=segment) if bg else None
-    bot_stats["drafts"] += 1
-    mark_seen(headline + " " + _para(pkg.get("lead")))
     _raw_photos = []
     for _pu in ([story_image] + list(extra_images or [])):
         if _pu and str(_pu).startswith(("http://", "https://")) and _pu not in _raw_photos:
             _raw_photos.append(_pu)
+    _card_bg = bg
+    if bg and is_real and _sq and NEWS_EXTRA_PHOTOS and not custom_photo:
+        # more REAL photos of the same story: Telegram album (no poster), Facebook comments, and a collage poster when 3-4 exist
+        try:
+            for _mu in _news_image_urls(_sq, want=max(0, 4 - len(_raw_photos)), exclude=_raw_photos):
+                if _mu not in _raw_photos:
+                    _raw_photos.append(_mu)
+            if CARD_COLLAGE and len(_raw_photos) >= 3:
+                _blist, _sz = [bg], {len(bg)}
+                for _u in _raw_photos:
+                    _b = _photo_bytes(_u)
+                    if _b and len(_b) not in _sz and _image_quality_score(_b) >= 35:
+                        _blist.append(_b)
+                        _sz.add(len(_b))
+                    if len(_blist) >= 4:
+                        break
+                if len(_blist) >= 3:
+                    _card_bg = _compose_photo_collage(_blist) or bg
+        except Exception as e:
+            log.info("extra photos skipped: %s", short_reason(e, 100))
+    card = compose_card(_card_bg, headline, badge, ai=is_ai, brand=brand, segment=segment) if _card_bg else None
+    bot_stats["drafts"] += 1
+    mark_seen(headline + " " + _para(pkg.get("lead")))
     return {"post": post, "headline": headline, "image": card or bg, "card": bool(card), "sources": sources,
             "unverified": unverified and segment != "bego", "brand": brand, "segment": segment, "pkg": pkg,
             "facts": facts or "", "bg": bg, "real": is_real, "is_ai": is_ai,
@@ -3237,7 +3383,7 @@ _FEAT_DAY_SYSTEM = (
     "- If known_observances is non-empty, write about the most notable one; copy its name into observance_name.\n"
     "- Otherwise accept trending_hints ONLY if they clearly show a real, widely recognised religious, cultural, national or international observance happening TODAY (copy exact quote into evidence).\n"
     "- If nothing qualifies return {\"observance_name\": null}. Never invent a holiday.\n"
-    "When one qualifies: warm, respectful Addis Ababa Amharic. headline = ONLY the clean greeting (e.g. 'እንኳን ለህዳር ጽዮን አደረሳችሁ!' — do NOT put 'ሰከላ ዳይ' inside headline). body = 3-5 short lines. "
+    "When one qualifies: warm, respectful Addis Ababa Amharic. headline starts with 'ሰከላ ዳይ | ' + greeting. body = 3-5 short lines. "
     "image_prompt = ONE English sentence (no text, no faces of holy figures, no political symbols).\n"
     "Return ONLY JSON with keys: observance_name, evidence, headline, body, image_prompt."
 )
@@ -3339,7 +3485,7 @@ def build_sekela_day_or_holiday(today_iso, trending_hints="", llm_call=None):
         head = f"እንኳን ለ{name.removeprefix('የ')} አደረሳችሁ!"
         body = f"{head} ሰከላ ሚዲያ ለመላው ተከታዮቹ መልካም ቀን ይመኛል።"
         img = f"Warm, dignified poster for the Ethiopian observance '{name}', golden light, cultural motifs, no text or faces"
-    head = re.sub(r"^ሰከላ\s*ዳይ\s*[|:：\-–—]*\s*", "", head).strip() or head
+    head = head if head.startswith("ሰከላ ዳይ") else f"ሰከላ ዳይ | {head}"
     return {"headline": _norm_amharic_digits(head), "body": _norm_amharic_digits(body),
             "image_prompt": img, "observance_name": name}
 
@@ -3347,11 +3493,8 @@ def draft_keyboard(did, brand, swap=True):
     kb = types.InlineKeyboardMarkup()
     kb.add(
         types.InlineKeyboardButton("✅ አጽድቅና ፖስት አድርግ", callback_data=f"ok:{did}"),
-        types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"no:{did}"),
-    )
-    kb.add(
         types.InlineKeyboardButton("✏️ አስተካክል", callback_data=f"de:{did}"),
-        types.InlineKeyboardButton("🖼️ ፎቶ ቀይር", callback_data=f"dp:{did}"),
+        types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"no:{did}"),
     )
     if swap:
         kb.add(
@@ -3391,8 +3534,6 @@ def present_draft(chat_id, label, d, header, start=None):
         dest = f"{brand_label(brand)} (☕ ኮፊ ታይም)"
     elif segment == "bego":
         dest = f"{brand_label(brand)} (🤍 ሰከላ በጎ)"
-    elif segment == "day":
-        dest = f"{brand_label(brand)} (🌅 ሰከላ ዳይ)"
     else:
         dest = brand_label(brand)
     details = [header + f"\n🎯 መድረሻ: {dest}"]
@@ -3719,10 +3860,8 @@ def edit_draft_action(chat_id, did, user_input):
     nd["headline"] = rev["headline"]
     nd["post"] = rev["body"]
     if d.get("bg") and rev["headline"] != d.get("headline"):
-        _seg = d.get("segment")
-        badge = ("ሰከላ ዳይ | Sekela Day" if _seg == "day" else
-                 (COFFEE_BADGE if _seg == "coffee" else (BEGO_BADGE if _seg == "bego" else BRANDS[d["brand"]]["badge"])))
-        new_card = compose_card(d["bg"], rev["headline"], badge, ai=d.get("is_ai", False), brand=d["brand"], segment=_seg)
+        badge = BRANDS[d["brand"]]["badge"]
+        new_card = compose_card(d["bg"], rev["headline"], badge, ai=d.get("is_ai", False), brand=d["brand"], segment=d.get("segment"))
         if new_card:
             nd["image"] = new_card
             nd["card"] = True
@@ -3732,35 +3871,6 @@ def edit_draft_action(chat_id, did, user_input):
         drafts.pop(did, None)
     _save_drafts_disk()
     present_draft(chat_id, "", nd, "✏️ ረቂቁ ተስተካክሏል — እንደገና እየው")
-
-
-_photo_inbox = {}
-
-
-def replace_draft_photo(chat_id, did, photo_bytes):
-    """Replace a draft's card image locally with Pillow (zero AI vision calls, removes AI badge)."""
-    with state_lock:
-        d = drafts.get(did)
-    if not d:
-        bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ጊዜው አልፏል 🙏")
-        return False
-    _seg = d.get("segment")
-    badge = ("ሰከላ ዳይ | Sekela Day" if _seg == "day" else
-             (COFFEE_BADGE if _seg == "coffee" else (BEGO_BADGE if _seg == "bego" else BRANDS[d["brand"]]["badge"])))
-    new_card = compose_card(photo_bytes, d.get("headline") or "ሰከላ ሚዲያ", badge, ai=False, brand=d["brand"], segment=_seg)
-    nd = dict(d)
-    nd["bg"] = photo_bytes
-    nd["image"] = new_card or photo_bytes
-    nd["card"] = bool(new_card)
-    nd["real"] = True
-    nd["is_ai"] = False
-    for mid in {d.get("photo_msg"), d.get("details_msg")}:
-        drop_message(chat_id, mid)
-    with state_lock:
-        drafts.pop(did, None)
-    _save_drafts_disk()
-    present_draft(chat_id, "", nd, "🖼️ ፎቶው በትክክለኛው ምስል ተቀይሯል — እንደገና እየው")
-    return True
 
 
 def edit_published(chat_id, pid, new_text):
@@ -4216,7 +4326,7 @@ HUNT_FOCUS = {
               "Ethiopian fan communities, plus Ethiopian athletics. EXCLUDE obscure women's club transfers."),
 }
 
-PRIORITY_TOPICS = ("economy", "politics", "tech", "addis", "diplomacy", "social", "culture", "coffee")
+PRIORITY_TOPICS = ("economy", "tech", "addis", "diplomacy", "social", "culture", "coffee", "politics")
 TOPIC_DESK = {
     "politics": "Politics & Governance (peaceful, factual): House of Peoples' Representatives sessions and PM Q&A, Council of Ministers decisions, new laws/proclamations, NEBE and party statements, Federal Supreme Court, regional councils",
     "economy": "Economy, NBE, Ministries & Business: National Bank (NBE), Finance/Trade/Agriculture/Revenue/Labor ministries, birr, banks, jobs",
@@ -4752,12 +4862,11 @@ def pick_story(fresh, brand, desk=None, strict=False):
         outlet, topic = info(st)
         learned = -wmap.get(topic, 1.0)
         eth_pri = 0 if _is_eth(st) else 1
-        has_photo = 0 if (st.get("image") or st.get("images")) else 1
         soc = 0 if (st.get("origin") == "social" and not _last_social) else 1
         if brand != "media":
-            return (has_photo, soc, eth_pri, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
+            return (soc, eth_pri, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
         tier = 0 if topic == desk else (1 if topic in PRIORITY_TOPICS else (2 if topic in ("other", "politics") else 3))
-        return (eth_pri, has_photo, soc, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
+        return (soc, eth_pri, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
 
     chosen = sorted(pool, key=rank)[0]
     outlet, topic = info(chosen)
@@ -5273,12 +5382,12 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                 if _sday:
                     _day_bg, _day_ai = fetch_image(_sday["image_prompt"], brand="media")
                     _day_bg = _day_bg or _fallback_backdrop(brand="media")
-                    _day_card = compose_card(_day_bg, _sday["headline"], "ሰከላ ዳይ | Sekela Day", ai=_day_ai, brand="media", segment="day")
-                    _day_post = f"🌅 {_sday['headline']}\n#Ethiopia #ኢትዮጵያ\n\n{_sday['body']}\n\n{brand_footer('media')}"
+                    _day_card = compose_card(_day_bg, _sday["headline"], BRANDS["media"]["badge"], ai=_day_ai, brand="media")
+                    _day_post = f"{_sday['headline']}\n#Ethiopia #ኢትዮጵያ\n\n{_sday['body']}\n\n{brand_footer('media')}"
                     present_draft(OWNER_ID, f"🌅 ሰከላ ዳይ ({_sday['observance_name']})", {
                         "post": _day_post, "headline": _sday["headline"], "image": _day_card or _day_bg,
                         "card": bool(_day_card), "sources": [("ሰከላ ዳይ", BRANDS["media"]["tg_link"])],
-                        "unverified": False, "brand": "media", "segment": "day", "fixed": True, "pkg": {"headline": _sday["headline"]},
+                        "unverified": False, "brand": "media", "pkg": {"headline": _sday["headline"]},
                         "facts": _sday["body"], "bg": _day_bg, "real": False, "is_ai": _day_ai,
                     }, f"🌅 የጠዋት ሰከላ ዳይ — {_sday['observance_name']}")
                     daily["count"] += 1
@@ -5345,7 +5454,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
             })
         for p_it in list(published.values())[-30:]:
             _hist_items.append({"title": f"{p_it.get('headline', '')} {p_it.get('topic', '')}".strip(), "facts": "", "url": ""})
-        for s_it in (_seen_items or [])[-50:]:
+        for s_it in _seen_items[-50:]:
             if s_it.get("raw"):
                 _hist_items.append({"title": s_it["raw"], "facts": "", "url": ""})
         combined = dedup_and_merge_stories(combined, _hist_items, llm_call=None) or combined
@@ -5404,13 +5513,8 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                         _img_cands.append({"url": im_u, "source_title": it.get("title", ""), "caption": it.get("summary", "")[:160]})
                 if it.get("link") and it["link"] not in best_match_links:
                     best_match_links.append(it["link"])
-        _direct_own_img = best_match_img
-        _kept_imgs = filter_relevant_images(story.get("title", ""), topic, _img_cands, llm_call=None)
+        _kept_imgs = filter_relevant_images(story.get("title", ""), topic, _img_cands, llm_call=_pipe_llm_call if len(_img_cands) >= 2 else None)
         _kept_urls = [c["url"] for c in _kept_imgs]
-        if _direct_own_img and _direct_own_img not in _kept_urls:
-            _kept_urls.insert(0, _direct_own_img)
-        elif not _kept_urls and _img_cands:
-            _kept_urls = [c["url"] for c in _img_cands[:3]]
         best_match_img = _kept_urls[0] if _kept_urls else None
         best_extra_imgs = _kept_urls[1:] if len(_kept_urls) > 1 else []
         # Skip extra Gemini research call if TG/RSS item already has >=25 words of real context
@@ -5480,7 +5584,7 @@ def _hunt_health(brand, status):
 _hunt_pause_until = {"media": 0.0, "sport": 0.0}
 
 
-def _pending_drafts(brand, max_age_h=2):
+def _pending_drafts(brand, max_age_h=8):
     """Drafts waiting for Henok's approval (not yet posted anywhere)."""
     now = time.time()
     try:
@@ -5494,7 +5598,7 @@ def _pending_drafts(brand, max_age_h=2):
 def hunter_loop(brand):
     time.sleep(15 if brand == "media" else 75)
     interval_env = "HUNT_INTERVAL_MIN" if brand == "media" else "HUNT_SPORT_INTERVAL_MIN"
-    max_pending = int(os.environ.get("HUNT_MAX_PENDING", "20"))
+    max_pending = int(os.environ.get("HUNT_MAX_PENDING", "8"))
     while True:
         try:
             if time.time() < _hunt_pause_until[brand]:
@@ -5511,14 +5615,13 @@ def hunter_loop(brand):
                 log.info("hunt %s: %s (daily=%d)", brand, st, daily_n)
                 _hunt_health(brand, st)
                 _gm_e, _or_e = _last_ai_error.get("gm", ""), _last_ai_error.get("or", "")
-                _has_cf = bool(os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.environ.get("CLOUDFLARE_API_TOKEN", "").strip())
-                if st == "failed" and not _has_cf and "429" in _gm_e and ("429" in _or_e or not OPENROUTER_API_KEY):
-                    _mins = int(os.environ.get("HUNT_QUOTA_PAUSE_MIN", "10"))
+                if st == "failed" and "429" in _gm_e and ("429" in _or_e or not OPENROUTER_API_KEY):
+                    _mins = int(os.environ.get("HUNT_QUOTA_PAUSE_MIN", "45"))
                     _hunt_pause_until[brand] = time.time() + _mins * 60
                     log.warning("hunt %s: AI quota exhausted - pausing %d min", brand, _mins)
         except Exception as e:
             log.error("hunter loop error (%s): %s", brand, e)
-        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "10" if brand == "media" else "25"))) * 60)
+        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "10" if brand == "media" else "15"))) * 60)
         time.sleep(max(60, _sec))
 
 
@@ -5808,7 +5911,52 @@ def _espn_summary_photos(m):
     return match_b, venue_b
 
 
+def _gnews_resolve(link):
+    """Best-effort: publisher URL behind a Google News RSS link (base64 payload, else HTTP redirect)."""
+    m = re.search(r"/articles/([A-Za-z0-9_\-]+)", link or "")
+    if m:
+        try:
+            raw = base64.urlsafe_b64decode(m.group(1) + "=" * (-len(m.group(1)) % 4))
+            mm = re.search(rb"https?://[\x21-\x7e]+", raw)
+            if mm:
+                u = mm.group(0).decode("ascii", "ignore")
+                if "google." not in urlparse(u).netloc:
+                    return u
+        except Exception:
+            pass
+    try:
+        r = requests.get(link, headers=_PHOTO_HEADERS, timeout=6, allow_redirects=True)
+        if r.url and "google." not in urlparse(r.url).netloc:
+            return r.url
+    except Exception:
+        pass
+    return None
+
+
+def _google_news_photo(query):
+    from urllib.parse import quote_plus
+    try:
+        r = requests.get(f"https://news.google.com/rss/search?q={quote_plus(query + ' when:2d')}&hl=en-US&gl=US&ceid=US:en",
+                         headers=_PHOTO_HEADERS, timeout=8)
+        if r.status_code != 200:
+            return None
+        urls = []
+        for chunk in r.text.split("<item>")[1:7]:
+            mm = re.search(r"<link>(.*?)</link>", chunk, re.S)
+            u = _gnews_resolve(html_lib.unescape(mm.group(1)).strip()) if mm else None
+            if u:
+                urls.append(u)
+        return find_real_photo(urls, max_pages=3) if urls else None
+    except Exception as e:
+        log.info("google news photo search skipped: %s", short_reason(e, 80))
+        return None
+
+
 def _news_photo_search(query):
+    return _bing_news_photo(query) or _google_news_photo(query)
+
+
+def _bing_news_photo(query):
     """Real news photo for a query (scorer + club, or both teams): Bing News RSS -> publisher page og:image."""
     from urllib.parse import unquote
     try:
@@ -5824,24 +5972,10 @@ def _news_photo_search(query):
             link = html_lib.unescape(mm.group(1)).strip()
             q = parse_qs(urlparse(link).query).get("url")
             urls.append(unquote(q[0]) if q else link)
-        photo = find_real_photo(urls, max_pages=3) if urls else None
-        if photo:
-            return photo
+        return find_real_photo(urls, max_pages=3) if urls else None
     except Exception as e:
-        log.info("news photo search (bing) skipped: %s", short_reason(e, 80))
-    try:
-        r2 = requests.get("https://news.google.com/rss/search",
-                          params={"q": query + " when:2d", "hl": "en-US", "gl": "US", "ceid": "US:en"},
-                          headers=_PHOTO_HEADERS, timeout=8)
-        if r2.status_code == 200:
-            gurls = [html_lib.unescape(m2.group(1)).strip()
-                     for chunk in r2.text.split("<item>")[1:6]
-                     for m2 in [re.search(r"<link>(.*?)</link>", chunk, re.S)] if m2]
-            if gurls:
-                return find_real_photo(gurls, max_pages=3)
-    except Exception as e:
-        log.info("news photo search (gnews) skipped: %s", short_reason(e, 80))
-    return None
+        log.info("news photo search skipped: %s", short_reason(e, 80))
+        return None
 
 
 def _wiki_photo_cascade(scorer, club):
@@ -6159,7 +6293,9 @@ def compose_score_card(title, m, line1="", line2="", bg_bytes=None):
             _draw_mixed(d, px0 + st_w + 16, 66, league_txt, l_e, l_l, (235, 240, 238, 255))
 
         # ---- scoreboard: crests + score + team names
-        cy, cr = 865, 78
+        hg, ag = _sc_scorer_columns(m)
+        n_rows = max(len(hg), len(ag))
+        cy, cr = (865 if n_rows >= 4 else 905), 78
         for cx, logo in ((235, m.get("home_logo")), (W - 235, m.get("away_logo"))):
             d.ellipse([cx - cr - 12, cy - cr - 12, cx + cr + 12, cy + cr + 12], fill=(26, 28, 32, 255), outline=(66, 71, 78, 255), width=2)
             crest = _fetch_crest(logo)
@@ -6199,22 +6335,19 @@ def compose_score_card(title, m, line1="", line2="", bg_bytes=None):
                 _draw_bold_shadow(d, cx - lw / 2.0, cy + cr + 62 + i * (fs + 8), ln, fe_t, fl_t, (255, 255, 255, 255))
 
         # ---- scorers, split by team (home left / away right)
-        hg, ag = _sc_scorer_columns(m)
-        n_rows = max(len(hg), len(ag), 1)
-        y0 = 1118 if n_rows >= 4 else 1138
-        step_y = 34 if n_rows >= 4 else 40
-        fs_s = 26 if n_rows >= 4 else 30
+        y0, step_y, fs_s = (1118, 34, 26) if n_rows >= 4 else (1168, 42, 31)
+        dot_r, dot_dy = (7, 13) if fs_s >= 31 else (6, 11)
         fe_s, fl_s = f_e(fs_s), _latin_font(fs_s)
         if hg or ag:
             for i, t in enumerate(hg):
                 yy = y0 + i * step_y
-                d.ellipse([margin, yy - 18, margin + 12, yy - 6], fill=ACCENT + (255,))
-                _draw_mixed(d, margin + 24, yy, t, fe_s, fl_s, (232, 238, 236, 255))
+                d.ellipse([margin, yy - dot_dy - dot_r, margin + 2 * dot_r, yy - dot_dy + dot_r], fill=ACCENT + (255,))
+                _draw_mixed(d, margin + 26, yy, t, fe_s, fl_s, (232, 238, 236, 255))
             for i, t in enumerate(ag):
                 yy = y0 + i * step_y
                 tw = _measure(t, fe_s, fl_s)
-                d.ellipse([W - margin - 12, yy - 18, W - margin, yy - 6], fill=ACCENT + (255,))
-                _draw_mixed(d, W - margin - 24 - tw, yy, t, fe_s, fl_s, (232, 238, 236, 255))
+                d.ellipse([W - margin - 2 * dot_r, yy - dot_dy - dot_r, W - margin, yy - dot_dy + dot_r], fill=ACCENT + (255,))
+                _draw_mixed(d, W - margin - 26 - tw, yy, t, fe_s, fl_s, (232, 238, 236, 255))
         else:
             for i, t in enumerate([x for x in (line1, line2) if x][:2]):
                 tw = _measure(t, fe_s, fl_s)
@@ -6366,8 +6499,8 @@ def espn_standings(league="eng.1", top=10):
     return []
 
 
-def format_standings_post(league="eng.1", top=10, rows=None):
-    rows = rows if rows is not None else espn_standings(league, top=top)
+def format_standings_post(league="eng.1", top=10):
+    rows = espn_standings(league, top=top)
     if not rows:
         return None
     lg_am = LEAGUE_AM.get(league, ESPN_LEAGUES.get(league, league))
@@ -8516,17 +8649,6 @@ def handle_media(message):
 
     with state_lock:
         pending_mode = awaiting_topic.get(uid)
-    if pending_mode and pending_mode.startswith(("photo_draft:", "edit_draft:")) and kind == "photo":
-        with state_lock:
-            awaiting_topic.pop(uid, None)
-        did = pending_mode.split(":", 1)[1]
-        try:
-            data = bot.download_file(bot.get_file(file_id).file_path)
-            replace_draft_photo(chat_id, did, data)
-        except Exception as e:
-            log.error("draft photo replace failed: %s", e)
-            bot.send_message(chat_id, f"ሄኖክ፣ ፎቶውን መቀየር አልተሳካም 😅 ({short_reason(e)})")
-        return
     if pending_mode and pending_mode.startswith(("edit_draft:", "edit:")) and kind == "audio":
         with state_lock:
             awaiting_topic.pop(uid, None)
@@ -8653,35 +8775,6 @@ def handle_media(message):
                     raw = multimodal_generate([{"text": (caption or "Read and explain this file in natural Addis Ababa Amharic.")}, _media_part(data, mime, kind)],
                                               temperature=0.4, max_tokens=4000)
                     result = clean_md(raw)
-            elif kind == "photo":
-                _canva_ask = caption and any(k in caption.lower() for k in ("canva", "ዲዛይን", "ቀለም", "color", "palette", "ተንትን"))
-                if caption and not _canva_ask:
-                    _b = detect_brand(caption)
-                    _ct = classify_story_type({"title": caption, "summary": caption}, _b)
-                    _sg = _ct if _ct in ("coffee", "bego") else None
-                    _ctx = caption if len(caption.split()) >= 4 else None
-                    run_post(chat_id, f"✍️ {caption[:40]}", caption, context_text=_ctx, brand=_b, segment=_sg, custom_photo=data)
-                    return
-                if not caption:
-                    _pid = uuid.uuid4().hex[:8]
-                    with state_lock:
-                        _photo_inbox[_pid] = {"data": data, "mime": mime, "ts": time.time()}
-                        for _k in sorted(_photo_inbox, key=lambda x: _photo_inbox[x]["ts"])[:-5]:
-                            _photo_inbox.pop(_k, None)
-                        _has_draft = bool(drafts)
-                    kb = types.InlineKeyboardMarkup(row_width=1)
-                    if _has_draft:
-                        kb.add(types.InlineKeyboardButton("🖼️ የመጨረሻውን ረቂቅ ፎቶ ቀይር", callback_data=f"ph:rep:{_pid}"))
-                    kb.add(types.InlineKeyboardButton("📝 በዚህ ፎቶ አዲስ ዜና ስራ", callback_data=f"ph:new:{_pid}"))
-                    kb.add(types.InlineKeyboardButton("🎨 Canva / ዲዛይን ተንትን", callback_data=f"ph:an:{_pid}"))
-                    bot.send_message(chat_id, "📸 ፎቶው ደርሷል ሄኖክ! ምን ላድርገው? 👇", reply_markup=kb)
-                    return
-                prompt = PHOTO_PROMPT
-                if caption:
-                    prompt += f"\n\nHenok's extra instruction/context: {caption}"
-                raw = multimodal_generate([{"text": prompt}, _media_part(data, mime, kind)],
-                                          temperature=0.5, max_tokens=16000, thinking_budget=1024)
-                result = polish_amharic(clean_md(raw))
             else:
                 prompt = VIDEO_PROMPT if kind == "video" else PHOTO_PROMPT
                 if caption:
@@ -9342,16 +9435,26 @@ def cmd_table(message):
     arg = parts[1].lower() if len(parts) > 1 else (cmd0[5:] if cmd0.startswith("table") and len(cmd0) > 5 else "epl")
     league = TABLE_ALIASES.get(arg, arg if "." in arg else "eng.1")
     ack = send_progress(message.chat.id, "📊 የደረጃ ሰንጠረዥ እና ነጥቦችን እያመጣሁ ነው...")
-    rows = espn_standings(league, top=10)
-    res = format_standings_post(league, top=10, rows=rows)
+    res = format_standings_post(league, top=10)
     if not res:
         deliver(message.chat.id, ack, "ሄኖክ፣ የደረጃ ሰንጠረዡን አሁን ማምጣት አልቻልኩም 😕 (ለምሳሌ: `/table epl`, `/table laliga`, `/table ucl`)")
         return
     post, headline = res
-    card = compose_standings_card(league, rows)
-    bg = None if card else _fallback_backdrop(brand="sport")
-    if not card and bg:
-        card = compose_card(bg, headline, badge="ሰከላ ስፖርት", ai=False, brand="sport")
+    table_card = None
+    try:
+        table_card = compose_standings_card(league, espn_standings(league, top=10))
+    except Exception as e:
+        log.warning("table poster failed, using old card: %s", short_reason(e, 100))
+    if table_card:
+        d = {"post": post, "headline": headline, "image": table_card, "card": True,
+             "sources": [("ESPN", f"https://www.espn.com/soccer/standings/_/league/{league}")],
+             "unverified": False, "brand": "sport", "pkg": {}, "facts": post, "bg": None, "real": False, "is_ai": False,
+             "fixed": True, "text_only": False, "topic": "standings"}
+        present_draft(message.chat.id, "📊 ሰንጠረዥ", d, "📊 የሊግ ደረጃ ሰንጠረዥ ረቂቅ ዝግጁ ነው!")
+        drop_message(message.chat.id, ack)
+        return
+    bg = _fallback_backdrop(brand="sport")
+    card = compose_card(bg, headline, badge="ሰከላ ስፖርት", ai=False, brand="sport")
     d = {"post": post, "headline": headline, "image": card or bg, "card": bool(card),
          "sources": [("ESPN", f"https://www.espn.com/soccer/standings/_/league/{league}")],
          "unverified": False, "brand": "sport", "pkg": {}, "facts": post, "bg": bg, "real": False, "is_ai": False}
@@ -9804,43 +9907,6 @@ def on_callback(call):
         elif data.startswith("pin:"):
             pin_published(chat_id, data.split(":", 1)[1])
 
-        elif data.startswith("dp:"):
-            did = data.split(":", 1)[1]
-            with state_lock:
-                known = did in drafts
-                if known:
-                    awaiting_topic[uid] = f"photo_draft:{did}"
-            if known:
-                bot.send_message(chat_id, "🖼️ እሺ ሄኖክ፣ አዲሱን ትክክለኛ ፎቶ ላክልኝ — ወዲያውኑ ካርዱ ላይ እቀይረዋለሁ (ለመሰረዝ /cancel)።")
-            else:
-                bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ከማህደረ ትውስታ ተሰርዟል 🙏")
-
-        elif data.startswith("ph:"):
-            _, _act, _pid = data.split(":", 2)
-            with state_lock:
-                _item = _photo_inbox.get(_pid)
-                _last_did = max(drafts, key=lambda k: drafts[k].get("ts", 0)) if drafts else None
-            if not _item:
-                bot.send_message(chat_id, "ሄኖክ፣ ፎቶው ከማህደረ ትውስታ ተሰርዟል — እንደገና ላክልኝ 🙏")
-            elif _act == "rep":
-                if not _last_did:
-                    bot.send_message(chat_id, "ሄኖክ፣ የሚቀየር ረቂቅ አልተገኘም — «በዚህ ፎቶ አዲስ ዜና ስራ» የሚለውን ንካ።")
-                else:
-                    drop_message(chat_id, msg_id)
-                    replace_draft_photo(chat_id, _last_did, _item["data"])
-            elif _act == "new":
-                with state_lock:
-                    awaiting_topic[uid] = f"photo_news:{_pid}"
-                bot.edit_message_text("📝 እሺ ሄኖክ፣ የዚህን ፎቶ ዜና ወይም ርዕስ ጻፍልኝ — በዚህ ፎቶ 1080×1350 ካርድና ዜና አዘጋጅልሃለሁ (ለመሰረዝ /cancel)።", chat_id, msg_id)
-            elif _act == "an":
-                bot.edit_message_text("🎨 ፎቶውን ለ Canva እየተነተንኩ ነው...", chat_id, msg_id)
-                try:
-                    raw = multimodal_generate([{"text": PHOTO_PROMPT}, _media_part(_item["data"], _item["mime"], "photo")],
-                                              temperature=0.5, max_tokens=16000, thinking_budget=1024)
-                    deliver(chat_id, msg_id, polish_amharic(clean_md(raw)))
-                except Exception as _pe:
-                    deliver(chat_id, msg_id, f"ሄኖክ፣ የ Canva ትንተናው አልተሳካም 😅 ({short_reason(_pe)})")
-
         elif data.startswith("de:"):
             did = data.split(":", 1)[1]
             with state_lock:
@@ -9938,17 +10004,6 @@ def handle_text(message):
             edit_published(chat_id, pid, rev["body"])
         else:
             edit_published(chat_id, pid, text)
-        return
-    if pending_mode and pending_mode.startswith("photo_news:"):
-        _pid = pending_mode.split(":", 1)[1]
-        with state_lock:
-            _item = _photo_inbox.pop(_pid, None)
-        _pdata = _item["data"] if _item else None
-        _cb = detect_brand(text)
-        _cs = classify_story_type({"title": text, "summary": text}, _cb)
-        _seg = _cs if _cs in ("coffee", "bego") else None
-        _ctx = text if len(text.split()) >= 4 else None
-        run_post(chat_id, f"✍️ {text[:40]}", text, context_text=_ctx, brand=_cb, segment=_seg, custom_photo=_pdata)
         return
     if pending_mode and pending_mode.startswith("custom_news:"):
         _, _cb, _cs = pending_mode.split(":", 2)
