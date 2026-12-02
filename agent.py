@@ -21,7 +21,7 @@ Learning : LEARN_FILE (default agent_learning.json next to agent.py; pinned Tele
 Sport    : SPORT_ENGINE=1, SPORT_LEAGUES, SPORT_POLL_SEC=75, SPORT_HIGHLIGHTS=1, SPORT_CLIP_MAX_SEC=60
 News AI  : NEWS_WRITER_MODELS, NEWS_ALLOW_GEMINI=1, NEWS_PROOFREAD=1, YT_PRIVACY=public
 Optional : OWNER_ID (511440586), TARGET_CHANNEL (@sekelamediaET), SPORT_CHANNEL (@SekelaSportET), PORT (10000),
-           RENDER_EXTERNAL_URL, HUNTER_ENABLED=1, HUNT_INTERVAL_MIN=30, HUNT_SPORT_INTERVAL_MIN=40, HUNT_QUIET=23-6,
+           RENDER_EXTERNAL_URL, HUNTER_ENABLED=1, HUNT_INTERVAL_MIN=3, HUNT_SPORT_INTERVAL_MIN=5, HUNT_QUIET=23-6,
            ALERTS_ENABLED=1, ALERT_INTERVAL_MIN=240
 """
 
@@ -1640,10 +1640,27 @@ def _clean_amharic_artifacts(text):
 
 
 def _has_repetition_loop(text):
-    sents = [re.sub(r"\s+", " ", s.strip()) for s in re.split(r"[።.!?]+", text or "") if len(s.strip()) > 12]
-    if len(sents) >= 2 and len(sents) != len(set(sents)):
-        return True
-    words = (text or "").split()
+    """Catch exact and near-duplicate sentences plus unnatural repeated word runs."""
+    raw_sents = [s.strip() for s in re.split(r"[።.!?\n]+", text or "") if len(s.strip()) > 12]
+    norm_sents = []
+    for sent in raw_sents:
+        sent = re.sub(r"[^\w\u1200-\u137F]+", " ", sent.lower())
+        sent = re.sub(r"\s+", " ", sent).strip()
+        if sent:
+            norm_sents.append(sent)
+    if len(norm_sents) >= 2:
+        if len(norm_sents) != len(set(norm_sents)):
+            return True
+        # Similar sentences with minor punctuation/word changes often indicate AI looping.
+        for i, a in enumerate(norm_sents):
+            wa = set(a.split())
+            if len(wa) < 5:
+                continue
+            for b in norm_sents[i + 1:]:
+                wb = set(b.split())
+                if len(wb) >= 5 and len(wa & wb) / max(1, len(wa | wb)) >= 0.88:
+                    return True
+    words = re.findall(r"[\w\u1200-\u137F]+", (text or "").lower())
     if len(words) < 12:
         return False
     seen_ng = {}
@@ -2976,11 +2993,11 @@ def _qa_precheck_pkg(pkg, source_text, source_name):
 def qa_verify_and_polish_pkg(pkg, source_text, source_name):
     """Separate Pre-Delivery AI QA Gate. Returns (approved: bool, reason: str, polished_pkg: dict)."""
     src = str(source_text or "").strip()
-    if len(src) < 40:
-        return True, "Short source skipped LLM QA", pkg
     problem = _qa_precheck_pkg(pkg, src, source_name)
     if problem:
         return False, problem, pkg
+    if len(src) < 40:
+        return False, "Source text is too short for safe factual verification", pkg
     if os.environ.get("LLM_QA_ENABLED", "0") != "1":
         new_pkg = dict(pkg)
         new_pkg["headline"] = _norm_amharic_digits(str(pkg.get("headline") or "").strip())
@@ -2999,13 +3016,13 @@ def qa_verify_and_polish_pkg(pkg, source_text, source_name):
         raw, _ = llm_write(payload, system=_QA_GATE_SYSTEM, max_tokens=1600, temperature=0.2,
                             allow_gemini=True, models=NEWS_WRITER_MODELS)
         if not raw:
-            return True, "QA LLM unavailable, precheck passed", pkg
+            return False, "QA LLM unavailable; draft held for review", pkg
         s_idx, e_idx = raw.find("{"), raw.rfind("}")
         if s_idx == -1 or e_idx <= s_idx:
-            return True, "QA JSON missing, precheck passed", pkg
+            return False, "QA returned invalid JSON; draft held for review", pkg
         res = json.loads(raw[s_idx:e_idx + 1])
     except Exception as _e:
-        return True, f"QA fallback ({_e})", pkg
+        return False, f"QA failed; draft held for review ({short_reason(_e, 100)})", pkg
     if str(res.get("approved")).strip().lower() != "true":
         return False, str(res.get("reason") or "Rejected by QA gate"), pkg
     new_pkg = dict(pkg)
@@ -3296,7 +3313,12 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         return None
     pkg, (post, headline) = best
     if segment != "bego":
-        # Lean 1-call QA + deterministic Amharic fixes (cuts 8-9 LLM calls/post down to 2 for 50-100 posts/day free!)
+        # First run the dedicated Amharic proofreader when OpenRouter is configured,
+        # then run the factual/source QA gate and deterministic local normalizers.
+        try:
+            pkg = proofread_pkg(pkg)
+        except Exception as _pe:
+            log.warning("Amharic proofread step skipped safely: %s", short_reason(_pe, 120))
         _src_label = resolve_source(pkg.get("source", ""), facts or "", sources, unverified)
         _qa_ok, _qa_reason, _qa_pkg = qa_verify_and_polish_pkg(pkg, facts or topic, _src_label)
         if not _qa_ok:
@@ -5336,15 +5358,16 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         return "busy"
     try:
         _last_ai_error["hunt"] = ""
-        if not (GEMINI_API_KEY or OPENROUTER_API_KEY or GITHUB_AI_TOKEN or GROQ_API_KEY):
-            return "nokey"
+        # News collection (RSS, Telegram channels, Google Trends) must not depend on an AI key.
+        # AI-dependent writing/research can fail later with a clear status, while source collection continues.
         today = addis_now().strftime("%Y-%m-%d")
         daily = hunt_daily[brand]
         if daily["date"] != today:
             daily.update(date=today, count=0)
-        cap = int(os.environ.get("HUNT_MAX_PER_DAY", "60") if brand == "media"
-                  else os.environ.get("HUNT_SPORT_MAX_PER_DAY", "40"))
-        if not manual and daily["count"] >= cap:
+        cap = int(os.environ.get("HUNT_MAX_PER_DAY", "0") if brand == "media"
+                  else os.environ.get("HUNT_SPORT_MAX_PER_DAY", "0"))
+        # HUNT_MAX_PER_DAY=0 (default) disables the artificial daily cap.
+        if not manual and cap > 0 and daily["count"] >= cap:
             return "cap"
         threshold = min_importance if min_importance is not None else int(os.environ.get("HUNT_MIN_IMPORTANCE", "4"))
         focus, desk, segment = HUNT_FOCUS[brand], None, None
@@ -5621,7 +5644,7 @@ def hunter_loop(brand):
                     log.warning("hunt %s: AI quota exhausted - pausing %d min", brand, _mins)
         except Exception as e:
             log.error("hunter loop error (%s): %s", brand, e)
-        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "10" if brand == "media" else "15"))) * 60)
+        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "3" if brand == "media" else "5"))) * 60)
         time.sleep(max(60, _sec))
 
 
@@ -5632,7 +5655,7 @@ def start_hunter():
     if os.environ.get("HUNTER_SPORT_ENABLED", "1") != "0":
         threading.Thread(target=hunter_loop, args=("sport",), daemon=True, name="hunter-sport").start()
     log.info("Hunters started (media every %s min, sport every %s min, quiet %s)",
-             os.environ.get("HUNT_INTERVAL_MIN", "10"), os.environ.get("HUNT_SPORT_INTERVAL_MIN", "15"),
+             os.environ.get("HUNT_INTERVAL_MIN", "3"), os.environ.get("HUNT_SPORT_INTERVAL_MIN", "5"),
              os.environ.get("HUNT_QUIET", "23-6") or "off")
 
 
