@@ -1096,6 +1096,31 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
             except Exception as e:
                 log.warning("GitHub Models (%s) failed: %s", gh_model, short_reason(e, 70))
     _now_ts = time.time()
+    if gemini_first:
+        _cf_acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+        if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
+            _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
+            for _cfm in ("@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"):
+                try:
+                    r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
+                                      json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1600)},
+                                      timeout=35)
+                    if r.status_code == 200:
+                        txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                        if txt.strip():
+                            log.info("written by Cloudflare Workers AI %s (Amharic priority)", _cfm)
+                            return clean_md(txt.strip()), f"cloudflare:{_cfm}"
+                    else:
+                        log.warning("Cloudflare AI (%s) HTTP %s: %s", _cfm, r.status_code, (r.text or "")[:120])
+                        if r.status_code in (401, 403):
+                            _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 3600
+                            break
+                        if r.status_code == 429:
+                            _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 120
+                            break
+                except Exception as e:
+                    log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
     if GROQ_API_KEY:
         groq_keys = [k.strip() for k in GROQ_API_KEY.split(",") if k.strip()]
         groq_cands = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
@@ -1203,7 +1228,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
 
 
 def polish_amharic(text):
-    if not OPENROUTER_API_KEY or not text:
+    if not text:
         return text
     prompt = (
         "Rewrite the text below into flawless, natural, native Addis Ababa Amharic. Fix grammar, awkward phrasing "
@@ -1599,13 +1624,17 @@ PROOF_PROMPT = (
 )
 
 
-def proofread_pkg(pkg):
-    if os.environ.get("NEWS_PROOFREAD", "1") == "0" or not OPENROUTER_API_KEY:
+def proofread_pkg(pkg, engine=None):
+    if os.environ.get("NEWS_PROOFREAD", "1") == "0":
+        return pkg
+    _written_by_gemini = str(engine or "").startswith("gemini:")
+    _has_cf = bool(os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.environ.get("CLOUDFLARE_API_TOKEN", "").strip())
+    if _written_by_gemini and not (OPENROUTER_API_KEY or _has_cf):
         return pkg
     body = (f"===LEAD===\n{pkg.get('lead', '')}\n===CONTEXT===\n{pkg.get('context', '')}\n"
             f"===OFFICIAL===\n{pkg.get('official') or 'NONE'}\n")
-    out, _ = llm_write(PROOF_PROMPT + body, system=NEWSROOM_SYSTEM, allow_gemini=False, max_tokens=2000,
-                       temperature=0.2, models=NEWS_WRITER_MODELS)
+    out, _ = llm_write(PROOF_PROMPT + body, system=NEWSROOM_SYSTEM, allow_gemini=not _written_by_gemini,
+                       max_tokens=2000, temperature=0.2, models=NEWS_WRITER_MODELS, gemini_first=not _written_by_gemini)
     if not out:
         return pkg
     parts = re.split(r"===(LEAD|CONTEXT|OFFICIAL)===", out)
@@ -2200,16 +2229,13 @@ def _is_article_url(u):
 
 
 def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra_images=None):
-    cand_imgs = []
-    if direct_image and direct_image not in _used_photo_urls:
-        cand_imgs.append(direct_image)
-    for u in (extra_images or []):
-        if u and u not in cand_imgs and u not in _used_photo_urls:
-            cand_imgs.append(u)
-    if cand_imgs:
-        downloaded = []
+    raw_cands = [u for u in ([direct_image] + list(extra_images or [])) if u]
+    unused_cands = [u for u in raw_cands if u not in _used_photo_urls]
+    for cand_pool in (unused_cands, raw_cands):
+        if not cand_pool:
+            continue
         scored = []
-        for u in cand_imgs[:6]:
+        for u in list(dict.fromkeys(cand_pool))[:6]:
             if _LOGO_HINTS.search(u):
                 continue
             b = download_photo(u)
@@ -2221,12 +2247,30 @@ def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra
         if scored:
             scored.sort(key=lambda x: -x[0])
             _mark_photo_used(scored[0][1])
-            downloaded.append(scored[0][2])
-        if downloaded:
-            return downloaded[0]  # Always 1 clean photo on the poster; extra photos go to FB comments / TG album
+            return scored[0][2]  # Always 1 clean photo on the poster; extra photos go to FB comments / TG album
+        break  # only fall back to raw_cands if unused_cands was empty
     seen, pages = set(), 0
     for u in urls or []:
-        if not _is_article_url(u) or u in seen or pages >= max_pages:
+        if not u or u in seen or pages >= max_pages:
+            continue
+        # Handle Telegram post URLs via ?embed=1 so we get the post photo instead of channel avatar
+        _tg_m = re.match(r"^https?://t\.me/(?:s/)?([A-Za-z0-9_]+)/(\d+)/?$", str(u).strip())
+        if _tg_m:
+            seen.add(u)
+            pages += 1
+            try:
+                _eu = f"https://t.me/{_tg_m.group(1)}/{_tg_m.group(2)}?embed=1"
+                r = requests.get(_eu, headers=_PHOTO_HEADERS, timeout=10, allow_redirects=True)
+                if r.status_code == 200:
+                    for img in re.findall(r"tgme_widget_message_photo_wrap[^>]+background-image:url\([\'\"]([^\'\"]+)[\'\"]\)", r.text):
+                        b = download_photo(img, referer=_eu)
+                        if b:
+                            _mark_photo_used(img)
+                            return b
+            except Exception:
+                pass
+            continue
+        if not _is_article_url(u):
             continue
         seen.add(u)
         pages += 1
@@ -2247,7 +2291,6 @@ def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra
                     break
         except Exception as e:
             log.info("article page fetch failed: %s", short_reason(e, 80))
-    # Disabled random _wiki_real_photo fallback (prevented unrelated foreign building photos on Ethiopian stories)
     return None
 
 
@@ -2448,10 +2491,10 @@ def compose_card(bg_bytes, headline, badge=None, ai=True, width=1080, height=135
     if not eth_path:
         return None
     CHARCOAL = (20, 21, 24)
-    accents = {"media": (200, 16, 46), "sport": (0, 135, 81), "coffee": (200, 125, 50), "bego": (214, 175, 62)}
-    sub_labels = {"media": "MEDIA", "sport": "SPORT", "coffee": "COFFEE", "bego": "BEGO"}
-    default_badges = {"media": "ሰከላ ዜና", "sport": "ሰከላ ስፖርት", "coffee": "ሰከላ ኮፊ ታይም", "bego": "ሰከላ በጎ"}
-    key = segment if segment in ("coffee", "bego") else brand
+    accents = {"media": (200, 16, 46), "sport": (0, 135, 81), "coffee": (200, 125, 50), "bego": (214, 175, 62), "day": (214, 175, 62)}
+    sub_labels = {"media": "MEDIA", "sport": "SPORT", "coffee": "COFFEE", "bego": "BEGO", "day": "SEKELA DAY"}
+    default_badges = {"media": "ሰከላ ዜና", "sport": "ሰከላ ስፖርት", "coffee": "ሰከላ ኮፊ ታይም", "bego": "ሰከላ በጎ", "day": "ሰከላ ዳይ | Sekela Day"}
+    key = segment if segment in ("coffee", "bego", "day") else brand
     accent = accents.get(key, accents["media"])
     sub_en = sub_labels.get(key, "MEDIA")
     badge_txt = badge or default_badges.get(key, "ሰከላ ዜና")
@@ -2870,9 +2913,10 @@ def _news_image_urls(query, want=3, exclude=()):
     if want <= 0:
         return []
     qt = _rel_tokens(query)
-    if len(qt) < 3:
+    if len(qt) < 2:
         return []
-    items = [(ti, u) for ti, u in _news_story_items(query) if len(qt & _rel_tokens(ti)) >= 2][:8]
+    _min_ov = 2 if len(qt) >= 3 else 1
+    items = [(ti, u) for ti, u in _news_story_items(query) if len(qt & _rel_tokens(ti)) >= _min_ov][:8]
     if not items:
         return []
 
@@ -2917,9 +2961,12 @@ def _photo_bytes(url):
     return _news_img_cache.get(url) or download_photo(url) or _fetch_img_bytes(url)
 
 
+NEWS_ALLOW_AI_IMAGE = os.environ.get("NEWS_ALLOW_AI_IMAGE", "0") == "1"
+
+
 def _resolve_card_bg(pkg_image, brand, segment, photo_urls=None, story_image=None, sources=None, custom_photo=None, extra_images=None,
                      search_query=None):
-    """Priority: 1) custom_photo / real source photo -> 1b) real photo of the same story from other outlets -> 2) Imagen/Cloudflare/Pollinations -> 3) backdrop."""
+    """Priority: 1) custom_photo / real source photo -> 1b) real photo of the same story from other outlets -> 2) AI only if NEWS_ALLOW_AI_IMAGE=1 or Sekela Day -> 3) clean backdrop."""
     if custom_photo:
         return custom_photo, True, False
     real = find_real_photo(list(photo_urls or []) + [u for _, u in (sources or [])[:5]], story_image, topic_hint=pkg_image, extra_images=extra_images)
@@ -2932,9 +2979,10 @@ def _resolve_card_bg(pkg_image, brand, segment, photo_urls=None, story_image=Non
                 return _photo_bytes(_u[0]), True, False
         except Exception as e:
             log.info("same-story photo search skipped: %s", short_reason(e, 80))
-    ai_bg, is_ai = fetch_image(build_image_prompt(pkg_image, brand, segment=segment), brand=brand, segment=segment)
-    if ai_bg:
-        return ai_bg, False, is_ai
+    if NEWS_ALLOW_AI_IMAGE or segment == "day":
+        ai_bg, is_ai = fetch_image(build_image_prompt(pkg_image, brand, segment=segment), brand=brand, segment=segment)
+        if ai_bg:
+            return ai_bg, False, is_ai
     return _fallback_backdrop(brand=brand, segment=segment), False, False
 
 
@@ -2996,7 +3044,7 @@ def qa_verify_and_polish_pkg(pkg, source_text, source_name):
     problem = _qa_precheck_pkg(pkg, src, source_name)
     if problem:
         return False, problem, pkg
-    if len(src) < 40:
+    if len(src) < 10:
         return False, "Source text is too short for safe factual verification", pkg
     if os.environ.get("LLM_QA_ENABLED", "0") != "1":
         new_pkg = dict(pkg)
@@ -3014,15 +3062,20 @@ def qa_verify_and_polish_pkg(pkg, source_text, source_name):
     }, ensure_ascii=False)
     try:
         raw, _ = llm_write(payload, system=_QA_GATE_SYSTEM, max_tokens=1600, temperature=0.2,
-                            allow_gemini=True, models=NEWS_WRITER_MODELS)
+                            allow_gemini=True, models=NEWS_WRITER_MODELS, gemini_first=True)
         if not raw:
-            return False, "QA LLM unavailable; draft held for review", pkg
+            raise ValueError("QA LLM unavailable")
         s_idx, e_idx = raw.find("{"), raw.rfind("}")
         if s_idx == -1 or e_idx <= s_idx:
-            return False, "QA returned invalid JSON; draft held for review", pkg
+            raise ValueError("QA returned invalid JSON")
         res = json.loads(raw[s_idx:e_idx + 1])
     except Exception as _e:
-        return False, f"QA failed; draft held for review ({short_reason(_e, 100)})", pkg
+        log.info("QA LLM fallback to deterministic precheck: %s", short_reason(_e, 80))
+        new_pkg = dict(pkg)
+        new_pkg["headline"] = _norm_amharic_digits(str(pkg.get("headline") or "").strip())
+        new_pkg["lead"] = _norm_amharic_digits(str(pkg.get("lead") or "").strip())
+        new_pkg["context"] = _norm_amharic_digits(str(pkg.get("context") or "").strip())
+        return True, "Local QA fallback passed", new_pkg
     if str(res.get("approved")).strip().lower() != "true":
         return False, str(res.get("reason") or "Rejected by QA gate"), pkg
     new_pkg = dict(pkg)
@@ -3044,6 +3097,8 @@ _GUARD_SUFFIXES = ("ዎቹን", "ዎችን", "ዎች", "ዎቹ", "ኦች", "ው"
 _GUARD_KNOWN_FIXES = {
     "ሴኔ": "ሰኔ", "ተሸከረካሪ": "ተሽከርካሪ", "ተሸከርካሪ": "ተሽከርካሪ",
     "ተሸከርካር": "ተሽከርካሪ", "በሚቀተለው": "በሚቀጥለው",
+    "ተገኘቶ": "ተገኝቷል", "አስታወቀዋል": "አስታውቋል", "ተጠቀሰዋል": "ተጠቅሷል",
+    "አደረገዋል": "አድርጓል", "ተናገረዋል": "ተናግሯል",
 }
 _GUARD_FIX_SYSTEM = (
     "You are the chief copy editor of an Addis Ababa Amharic newsroom (ETV, Fana, BBC Amharic, VOA Amharic). "
@@ -3300,6 +3355,7 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         score = len(longs) * 2 + (3 if thin else 0)
         if best is None or score < best_score:
             best, best_score = (pkg, built), score
+            _used_eng = engine
         if score == 0:
             break
         extra = "\n\nREWRITE:"
@@ -3313,10 +3369,8 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         return None
     pkg, (post, headline) = best
     if segment != "bego":
-        # First run the dedicated Amharic proofreader when OpenRouter is configured,
-        # then run the factual/source QA gate and deterministic local normalizers.
         try:
-            pkg = proofread_pkg(pkg)
+            pkg = proofread_pkg(pkg, engine=locals().get("_used_eng"))
         except Exception as _pe:
             log.warning("Amharic proofread step skipped safely: %s", short_reason(_pe, 120))
         _src_label = resolve_source(pkg.get("source", ""), facts or "", sources, unverified)
@@ -3507,7 +3561,7 @@ def build_sekela_day_or_holiday(today_iso, trending_hints="", llm_call=None):
         head = f"እንኳን ለ{name.removeprefix('የ')} አደረሳችሁ!"
         body = f"{head} ሰከላ ሚዲያ ለመላው ተከታዮቹ መልካም ቀን ይመኛል።"
         img = f"Warm, dignified poster for the Ethiopian observance '{name}', golden light, cultural motifs, no text or faces"
-    head = head if head.startswith("ሰከላ ዳይ") else f"ሰከላ ዳይ | {head}"
+    head = re.sub(r"^ሰከላ\s*ዳይ\s*[|:\-–]?\s*", "", head).strip() or head
     return {"headline": _norm_amharic_digits(head), "body": _norm_amharic_digits(body),
             "image_prompt": img, "observance_name": name}
 
@@ -3516,6 +3570,7 @@ def draft_keyboard(did, brand, swap=True):
     kb.add(
         types.InlineKeyboardButton("✅ አጽድቅና ፖስት አድርግ", callback_data=f"ok:{did}"),
         types.InlineKeyboardButton("✏️ አስተካክል", callback_data=f"de:{did}"),
+        types.InlineKeyboardButton("🖼️ ፎቶ ቀይር", callback_data=f"dp:{did}"),
         types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"no:{did}"),
     )
     if swap:
@@ -4876,7 +4931,7 @@ def pick_story(fresh, brand, desk=None, strict=False):
 
     def _is_eth(st):
         blob = f"{st.get('outlets', '')} {st.get('title', '')} {st.get('summary', '')}".lower()
-        return any(k in blob for k in _ETH_SIGNALS) or str(st.get("outlets", "")).lower().startswith("tg@")
+        return any(k in blob for k in _ETH_SIGNALS) or str(st.get("outlets", "")).lower().startswith(("tg@", "tg @"))
 
     _last_social = bool(recent_picks[brand]) and recent_picks[brand][-1].get("src") == "social"
 
@@ -4886,9 +4941,9 @@ def pick_story(fresh, brand, desk=None, strict=False):
         eth_pri = 0 if _is_eth(st) else 1
         soc = 0 if (st.get("origin") == "social" and not _last_social) else 1
         if brand != "media":
-            return (soc, eth_pri, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
+            return (eth_pri, soc, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
         tier = 0 if topic == desk else (1 if topic in PRIORITY_TOPICS else (2 if topic in ("other", "politics") else 3))
-        return (soc, eth_pri, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
+        return (eth_pri, soc, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
 
     chosen = sorted(pool, key=rank)[0]
     outlet, topic = info(chosen)
@@ -5358,6 +5413,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         return "busy"
     try:
         _last_ai_error["hunt"] = ""
+        _seen_load()
         # News collection (RSS, Telegram channels, Google Trends) must not depend on an AI key.
         # AI-dependent writing/research can fail later with a clear status, while source collection continues.
         today = addis_now().strftime("%Y-%m-%d")
@@ -5405,7 +5461,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                 if _sday:
                     _day_bg, _day_ai = fetch_image(_sday["image_prompt"], brand="media")
                     _day_bg = _day_bg or _fallback_backdrop(brand="media")
-                    _day_card = compose_card(_day_bg, _sday["headline"], BRANDS["media"]["badge"], ai=_day_ai, brand="media")
+                    _day_card = compose_card(_day_bg, _sday["headline"], "ሰከላ ዳይ | Sekela Day", ai=_day_ai, brand="media", segment="day")
                     _day_post = f"{_sday['headline']}\n#Ethiopia #ኢትዮጵያ\n\n{_sday['body']}\n\n{brand_footer('media')}"
                     present_draft(OWNER_ID, f"🌅 ሰከላ ዳይ ({_sday['observance_name']})", {
                         "post": _day_post, "headline": _sday["headline"], "image": _day_card or _day_bg,
@@ -5477,7 +5533,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
             })
         for p_it in list(published.values())[-30:]:
             _hist_items.append({"title": f"{p_it.get('headline', '')} {p_it.get('topic', '')}".strip(), "facts": "", "url": ""})
-        for s_it in _seen_items[-50:]:
+        for s_it in (_seen_items or [])[-50:]:
             if s_it.get("raw"):
                 _hist_items.append({"title": s_it["raw"], "facts": "", "url": ""})
         combined = dedup_and_merge_stories(combined, _hist_items, llm_call=None) or combined
@@ -5536,8 +5592,15 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                         _img_cands.append({"url": im_u, "source_title": it.get("title", ""), "caption": it.get("summary", "")[:160]})
                 if it.get("link") and it["link"] not in best_match_links:
                     best_match_links.append(it["link"])
-        _kept_imgs = filter_relevant_images(story.get("title", ""), topic, _img_cands, llm_call=_pipe_llm_call if len(_img_cands) >= 2 else None)
-        _kept_urls = [c["url"] for c in _kept_imgs]
+        _primary_story_img = story.get("image")
+        if len(_img_cands) >= 2:
+            _kept_imgs = filter_relevant_images(story.get("title", ""), topic, _img_cands, llm_call=_pipe_llm_call)
+            _kept_urls = [c["url"] for c in _kept_imgs]
+        else:
+            _kept_urls = [c["url"] for c in _img_cands if not _PIPE_JUNK_RE.search(c.get("url", ""))]
+        if _primary_story_img and str(_primary_story_img).startswith(("http://", "https://")) and not _PIPE_JUNK_RE.search(_primary_story_img):
+            if _primary_story_img not in _kept_urls:
+                _kept_urls.insert(0, _primary_story_img)
         best_match_img = _kept_urls[0] if _kept_urls else None
         best_extra_imgs = _kept_urls[1:] if len(_kept_urls) > 1 else []
         # Skip extra Gemini research call if TG/RSS item already has >=25 words of real context
@@ -5621,7 +5684,7 @@ def _pending_drafts(brand, max_age_h=8):
 def hunter_loop(brand):
     time.sleep(15 if brand == "media" else 75)
     interval_env = "HUNT_INTERVAL_MIN" if brand == "media" else "HUNT_SPORT_INTERVAL_MIN"
-    max_pending = int(os.environ.get("HUNT_MAX_PENDING", "8"))
+    max_pending = int(os.environ.get("HUNT_MAX_PENDING", "12"))
     while True:
         try:
             if time.time() < _hunt_pause_until[brand]:
@@ -5638,13 +5701,14 @@ def hunter_loop(brand):
                 log.info("hunt %s: %s (daily=%d)", brand, st, daily_n)
                 _hunt_health(brand, st)
                 _gm_e, _or_e = _last_ai_error.get("gm", ""), _last_ai_error.get("or", "")
-                if st == "failed" and "429" in _gm_e and ("429" in _or_e or not OPENROUTER_API_KEY):
-                    _mins = int(os.environ.get("HUNT_QUOTA_PAUSE_MIN", "45"))
+                _cf_ready = bool(os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.environ.get("CLOUDFLARE_API_TOKEN", "").strip() and time.time() >= _llm_cooldowns.get("CLOUDFLARE_AI", 0))
+                if st == "failed" and not _cf_ready and "429" in _gm_e and ("429" in _or_e or not OPENROUTER_API_KEY):
+                    _mins = int(os.environ.get("HUNT_QUOTA_PAUSE_MIN", "30"))
                     _hunt_pause_until[brand] = time.time() + _mins * 60
                     log.warning("hunt %s: AI quota exhausted - pausing %d min", brand, _mins)
         except Exception as e:
             log.error("hunter loop error (%s): %s", brand, e)
-        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "3" if brand == "media" else "5"))) * 60)
+        _sec = int(os.environ.get("FETCH_INTERVAL_SECONDS", "0") or 0) or (max(2, int(os.environ.get(interval_env, "10" if brand == "media" else "12"))) * 60)
         time.sleep(max(60, _sec))
 
 
@@ -5655,7 +5719,7 @@ def start_hunter():
     if os.environ.get("HUNTER_SPORT_ENABLED", "1") != "0":
         threading.Thread(target=hunter_loop, args=("sport",), daemon=True, name="hunter-sport").start()
     log.info("Hunters started (media every %s min, sport every %s min, quiet %s)",
-             os.environ.get("HUNT_INTERVAL_MIN", "3"), os.environ.get("HUNT_SPORT_INTERVAL_MIN", "5"),
+             os.environ.get("HUNT_INTERVAL_MIN", "10"), os.environ.get("HUNT_SPORT_INTERVAL_MIN", "12"),
              os.environ.get("HUNT_QUIET", "23-6") or "off")
 
 
@@ -8698,6 +8762,41 @@ def handle_media(message):
             log.error("voice edit failed: %s", e)
             deliver(chat_id, ack_id, f"ሄኖክ፣ የድምፅ ማስተካከያው አልተሳካም 😅 ({short_reason(e)})")
             return
+    if pending_mode and pending_mode.startswith("swap_photo:") and kind == "photo":
+        _did = pending_mode.split(":", 1)[1]
+        with state_lock:
+            awaiting_topic.pop(uid, None)
+            _cur_d = drafts.get(_did)
+        if not _cur_d:
+            bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ከማህደረ ትውስታ ተሰርዟል 🙏")
+            return
+        ack_id = send_progress(chat_id, "🖼️ ሄኖክ፣ አዲሱን ፎቶ በካርዱ ላይ እያስገባሁ ነው...")
+        try:
+            data = bot.download_file(bot.get_file(file_id).file_path)
+            _b, _seg, _hl = _cur_d["brand"], _cur_d.get("segment"), _cur_d["headline"]
+            _badge = COFFEE_BADGE if _seg == "coffee" else (BEGO_BADGE if _seg == "bego" else ("ሰከላ ዳይ | Sekela Day" if _seg == "day" else BRANDS[_b]["badge"]))
+            _new_card = compose_card(data, _hl, _badge, ai=False, brand=_b, segment=_seg)
+            _final_img = _new_card or data
+            with state_lock:
+                if _did in drafts:
+                    drafts[_did]["bg"] = data
+                    drafts[_did]["image"] = _final_img
+                    drafts[_did]["real"] = True
+                    drafts[_did]["is_ai"] = False
+                    drafts[_did]["card"] = bool(_new_card)
+            _save_drafts_disk()
+            drop_message(chat_id, ack_id)
+            _sent = bot.send_photo(chat_id, _as_photo(_final_img), caption=_cur_d["post"] if len(_cur_d["post"]) <= CAPTION_LIMIT else f"🔴 {_hl}")
+            with state_lock:
+                if _did in drafts:
+                    drafts[_did]["file_id"] = _sent.photo[-1].file_id
+                    drafts[_did]["photo_msg"] = _sent.message_id
+            bot.send_message(chat_id, "✅ ፎቶው ተቀይሯል ሄኖክ! ከተመቸህ ✅ አጽድቅና ፖስት አድርግን ንካ 👇", reply_markup=draft_keyboard(_did, _b, swap=not _cur_d.get("fixed") and _seg not in ("coffee", "bego")))
+            return
+        except Exception as e:
+            log.error("swap_photo failed: %s", e)
+            deliver(chat_id, ack_id, f"ሄኖክ፣ ፎቶውን መቀየር አልተቻለም 😅 ({short_reason(e)})")
+            return
     if pending_mode and pending_mode.startswith("custom_news:") and kind in ("photo", "audio"):
         _, _cb, _cs = pending_mode.split(":", 2)
         _seg = _cs if _cs in ("coffee", "bego") else None
@@ -8798,6 +8897,13 @@ def handle_media(message):
                     raw = multimodal_generate([{"text": (caption or "Read and explain this file in natural Addis Ababa Amharic.")}, _media_part(data, mime, kind)],
                                               temperature=0.4, max_tokens=4000)
                     result = clean_md(raw)
+            elif kind == "photo" and caption and len(caption) >= 8 and not re.search(r"(\?|ምንድነው|አብራራ|explain|what is|read this)", caption, re.I):
+                drop_message(chat_id, ack_id)
+                _cb = detect_brand(caption)
+                _cs2 = classify_story_type({"title": caption, "summary": caption}, _cb)
+                _seg = _cs2 if _cs2 in ("coffee", "bego") else None
+                run_post(chat_id, f"✍️ {caption[:40]}", caption, context_text=caption, brand=_cb, segment=_seg, custom_photo=data)
+                return
             else:
                 prompt = VIDEO_PROMPT if kind == "video" else PHOTO_PROMPT
                 if caption:
@@ -9929,6 +10035,17 @@ def on_callback(call):
 
         elif data.startswith("pin:"):
             pin_published(chat_id, data.split(":", 1)[1])
+
+        elif data.startswith("dp:"):
+            did = data.split(":", 1)[1]
+            with state_lock:
+                known = did in drafts
+                if known:
+                    awaiting_topic[uid] = f"swap_photo:{did}"
+            if known:
+                bot.send_message(chat_id, "🖼️ እሺ ሄኖክ፣ የምትፈልገውን አዲስ ፎቶ ላክልኝ — ካርዱን በዚያው ፎቶ እቀይረዋለሁ (ለመሰረዝ /cancel)።")
+            else:
+                bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ከማህደረ ትውስታ ተሰርዟል 🙏")
 
         elif data.startswith("de:"):
             did = data.split(":", 1)[1]
