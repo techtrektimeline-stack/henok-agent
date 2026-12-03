@@ -185,7 +185,7 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_UPLOAD = "https://generativelanguage.googleapis.com/upload/v1beta/files"
-GEMINI_MODELS = ["gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-pro", "gemini-pro-latest"]
+GEMINI_MODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash", "gemini-2.5-pro", "gemini-pro-latest"]
 STATUS_GEMINI_MODELS = ["gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-pro",
                         "gemini-pro-latest"]
 GEMINI_TIMEOUT = 180
@@ -3024,6 +3024,8 @@ def _qa_precheck_pkg(pkg, source_text, source_name):
     ctx = str(pkg.get("context") or "").strip()
     if not h or not (lead or ctx):
         return "Empty headline or body"
+    if len(h.split()) < 3 or h.endswith(("ብቻ", "እና", "ወደ", "ከ", "ለ", "በ", "የ")):
+        return "Incomplete Amharic headline fragment"
     if _QA_BAD_SOURCE_RE.fullmatch(str(source_name or "").strip(" .:-")):
         return "Missing or invalid source_name (NONE)"
     text = f"{h}\n{lead}\n{ctx}"
@@ -4939,11 +4941,12 @@ def pick_story(fresh, brand, desk=None, strict=False):
         outlet, topic = info(st)
         learned = -wmap.get(topic, 1.0)
         eth_pri = 0 if _is_eth(st) else 1
+        has_img = 0 if (st.get("image") or st.get("images")) else 1
         soc = 0 if (st.get("origin") == "social" and not _last_social) else 1
         if brand != "media":
-            return (eth_pri, soc, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
+            return (eth_pri, has_img, soc, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
         tier = 0 if topic == desk else (1 if topic in PRIORITY_TOPICS else (2 if topic in ("other", "politics") else 3))
-        return (eth_pri, soc, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
+        return (eth_pri, has_img, soc, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
 
     chosen = sorted(pool, key=rank)[0]
     outlet, topic = info(chosen)
