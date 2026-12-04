@@ -1041,6 +1041,42 @@ _llm_cooldowns = {}
 
 NEWS_GEMINI_FIRST = os.environ.get("NEWS_GEMINI_FIRST", "1").strip() != "0"
 _gm_dead_until = 0.0
+NEWS_AMHARIC_GUARD = os.environ.get("NEWS_AMHARIC_GUARD", "1").strip() != "0"
+NEWS_ALLOW_FOREIGN_TECH = os.environ.get("NEWS_ALLOW_FOREIGN_TECH", "0").strip() == "1"
+NEWS_PHOTO_FIRST = os.environ.get("NEWS_PHOTO_FIRST", "1").strip() != "0"
+
+
+def _github_models_write(messages, temperature, max_tokens):
+    """GitHub Models (gpt-4o-mini). Returns (text, engine) or None."""
+    if not (GITHUB_AI_TOKEN and time.time() >= _llm_cooldowns.get("GITHUB_AI_TOKEN", 0)):
+        return None
+    for gh_url, gh_model in (
+        ("https://models.github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
+    ):
+        try:
+            r = requests.post(
+                gh_url,
+                headers={
+                    "Authorization": f"Bearer {GITHUB_AI_TOKEN}",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+                json={"model": gh_model, "messages": messages,
+                      "temperature": min(temperature, 0.6), "max_tokens": max_tokens},
+                timeout=45,
+            )
+            if r.status_code == 200 and r.text.strip().startswith("{"):
+                txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                if txt.strip():
+                    log.info("written by GitHub Models %s", gh_model)
+                    return clean_md(txt.strip()), f"github:{gh_model}"
+            else:
+                log.warning("GitHub Models (%s) HTTP %s: %s", gh_model, r.status_code, (r.text or "")[:120])
+                _llm_cooldowns["GITHUB_AI_TOKEN"] = time.time() + 3600
+                break
+        except Exception as e:
+            log.warning("GitHub Models (%s) failed: %s", gh_model, short_reason(e, 70))
+    return None
 
 
 def llm_write(user_text, history=None, system=None, allow_gemini=True, max_tokens=1800, temperature=0.8,
@@ -1068,40 +1104,17 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
             elif "429" in str(e) or "quota" in str(e).lower():
                 _gm_dead_until = time.time() + 600
             log.warning("Gemini-first failed, using fallback chain: %s", short_reason(e, 100))
-    if GITHUB_AI_TOKEN and time.time() >= _llm_cooldowns.get("GITHUB_AI_TOKEN", 0):
-        for gh_url, gh_model in (
-            ("https://models.github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
-        ):
-            try:
-                r = requests.post(
-                    gh_url,
-                    headers={
-                        "Authorization": f"Bearer {GITHUB_AI_TOKEN}",
-                        "Accept": "application/json",
-                        "Content-Type": "application/json",
-                    },
-                    json={"model": gh_model, "messages": messages,
-                          "temperature": min(temperature, 0.6), "max_tokens": max_tokens},
-                    timeout=45,
-                )
-                if r.status_code == 200 and r.text.strip().startswith("{"):
-                    txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-                    if txt.strip():
-                        log.info("written by GitHub Models %s", gh_model)
-                        return clean_md(txt.strip()), f"github:{gh_model}"
-                else:
-                    log.warning("GitHub Models (%s) HTTP %s: %s", gh_model, r.status_code, (r.text or "")[:120])
-                    _llm_cooldowns["GITHUB_AI_TOKEN"] = time.time() + 3600
-                    break
-            except Exception as e:
-                log.warning("GitHub Models (%s) failed: %s", gh_model, short_reason(e, 70))
+    if not gemini_first:
+        _gh = _github_models_write(messages, temperature, max_tokens)
+        if _gh:
+            return _gh
     _now_ts = time.time()
     if gemini_first:
         _cf_acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
         _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
         if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
             _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
-            for _cfm in ("@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"):
+            for _cfm in ("@cf/google/gemma-4-26b-a4b-it",):
                 try:
                     r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
                                       json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1600)},
@@ -1121,6 +1134,11 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                             break
                 except Exception as e:
                     log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
+    if gemini_first:
+        # Gemini -> Cloudflare Gemma -> GitHub gpt-4o-mini; weak Amharic writers (Groq/Llama) only after these
+        _gh = _github_models_write(messages, temperature, max_tokens)
+        if _gh:
+            return _gh
     if GROQ_API_KEY:
         groq_keys = [k.strip() for k in GROQ_API_KEY.split(",") if k.strip()]
         groq_cands = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
@@ -3097,7 +3115,7 @@ _GUARD_WORD_RE = re.compile(r"[\u1200-\u135A]{2,}")
 _GUARD_PREFIXES = ("የ", "በ", "ለ", "ከ", "ስለ", "ወደ", "እንደ", "እና")
 _GUARD_SUFFIXES = ("ዎቹን", "ዎችን", "ዎች", "ዎቹ", "ኦች", "ው", "ን", "ም", "ች", "ና")
 _GUARD_KNOWN_FIXES = {
-    "ሴኔ": "ሰኔ", "ተሸከረካሪ": "ተሽከርካሪ", "ተሸከርካሪ": "ተሽከርካሪ",
+    "ምንስትር": "ሚኒስትር", "ሴኔ": "ሰኔ", "ተሸከረካሪ": "ተሽከርካሪ", "ተሸከርካሪ": "ተሽከርካሪ",
     "ተሸከርካር": "ተሽከርካሪ", "በሚቀተለው": "በሚቀጥለው",
     "ተገኘቶ": "ተገኝቷል", "አስታወቀዋል": "አስታውቋል", "ተጠቀሰዋል": "ተጠቅሷል",
     "አደረገዋል": "አድርጓል", "ተናገረዋል": "ተናግሯል",
@@ -3191,7 +3209,13 @@ def _guard_unverified(text, trusted, cache):
 
 def _guard_judge_call(system_prompt, user_prompt):
     txt, _ = llm_write(user_prompt, system=system_prompt, max_tokens=900, temperature=0.1,
-                       allow_gemini=True, models=NEWS_WRITER_MODELS)
+                       allow_gemini=True, models=NEWS_WRITER_MODELS, gemini_first=True)
+    return txt or ""
+
+
+def _guard_fix_call(system_prompt, user_prompt):
+    txt, _ = llm_write(user_prompt, system=system_prompt, max_tokens=1600, temperature=0.2,
+                       allow_gemini=True, models=NEWS_WRITER_MODELS, gemini_first=True)
     return txt or ""
 
 
@@ -3217,7 +3241,7 @@ def amharic_guard(draft, source_text):
     unverified, total = _guard_unverified(f"{head} {body}", trusted, cache)
     score, problems = _run_judge(head, body, unverified)
     if score < _GUARD_MIN_SCORE:
-        res = _pipe_parse_json(_pipe_llm_call(_GUARD_FIX_SYSTEM, json.dumps({
+        res = _pipe_parse_json(_guard_fix_call(_GUARD_FIX_SYSTEM, json.dumps({
             "headline": head, "body": body, "source_text": source[:4000],
             "unverified_words": unverified[:30], "problems": problems
         }, ensure_ascii=False)))
@@ -3235,6 +3259,65 @@ def amharic_guard(draft, source_text):
         issues.append(f"{len(unverified)}/{total} unverified: {', '.join(unverified[:10])}")
     return {"ok": score >= _GUARD_MIN_SCORE and ratio <= _GUARD_MAX_UNVERIFIED,
             "headline": head, "body": body, "score": score, "issues": issues, "unverified": unverified}
+
+
+# ── Amharic quality gate: headline-fragment precheck + amharic_guard, wired into build_draft (Media + Sport) ──
+_AM_DANGLERS = {"በ", "ለ", "ከ", "የ", "እና", "ወደ", "ስለ", "እንደ", "ግን", "ወይም", "ና"}
+_AM_LEADING_CONJ = {"እና", "ወይም", "ግን", "ና"}
+_AM_LATIN_OK = re.compile(r"^(?:AI|PM|USA|UAE|UK|EU|UN|AU|NBE|EBC|ENA|BBC|CNN|FIFA|CAF|IMF|NATO|GDP|TikTok|YouTube|Facebook|Telegram|WhatsApp|Instagram)$", re.I)
+
+
+def amharic_headline_problems(headline):
+    """Deterministic checks for broken / literal-translated Amharic headlines. Returns a list of short problems."""
+    h = re.sub(r"[#@]\S+", " ", str(headline or ""))
+    words = [w.strip(" ።፡፣፤,.!?;:-–—\"'«»“”()[]") for w in h.split()]
+    words = [w for w in words if w]
+    am = [w for w in words if _GUARD_WORD_RE.search(w)]
+    probs = []
+    if not am:
+        return ["headline contains no Amharic words"]
+    if len(am) < 3:
+        probs.append("headline is a fragment (fewer than 3 Amharic words)")
+    if words and words[-1] in _AM_DANGLERS:
+        probs.append(f"headline ends with a dangling preposition/conjunction «{words[-1]}»")
+    if len(words) > 1 and words[0] in _AM_LEADING_CONJ:
+        probs.append(f"headline starts with a conjunction «{words[0]}»")
+    latin = [w for w in words if re.fullmatch(r"[A-Za-z]{4,}", w) and not _AM_LATIN_OK.match(w)]
+    if len(latin) >= 2:
+        probs.append("untranslated English words in headline: " + ", ".join(latin[:4]))
+    return probs
+
+
+def amharic_gate_pkg(pkg, source_text):
+    """Returns (ok, pkg, reason). Runs amharic_guard (lexicon + native judge + one rewrite round); if the headline still has
+    deterministic problems, does one targeted rewrite; rejects when it cannot be fixed. Fails open if every AI judge is down."""
+    head = str(pkg.get("headline") or "").strip()
+    lead = str(pkg.get("lead") or "").strip()
+    ctx = str(pkg.get("context") or "").strip()
+    body = "\n\n".join(x for x in (lead, ctx) if x)
+    res = amharic_guard({"headline": head, "body": body}, source_text)
+    nh, nb = (res.get("headline") or head).strip(), (res.get("body") or body).strip()
+    issues = list(res.get("issues") or [])
+    det = amharic_headline_problems(nh)
+    if det:
+        fixed = _pipe_parse_json(_guard_fix_call(_GUARD_FIX_SYSTEM, json.dumps({
+            "headline": nh, "body": nb, "source_text": str(source_text or "")[:4000],
+            "unverified_words": [], "problems": det
+        }, ensure_ascii=False)))
+        if isinstance(fixed, dict) and fixed.get("headline") and fixed.get("body"):
+            fh, fb = str(fixed["headline"]).strip(), str(fixed["body"]).strip()
+            nums = lambda t: set(re.findall(r"\d+", t.replace(",", "")))
+            if not (nums(f"{fh} {fb}") - nums(f"{nh} {nb} {source_text}")):
+                nh, nb = _norm_amharic_digits(fh), _norm_amharic_digits(fb)
+        det = amharic_headline_problems(nh)
+    new_pkg = dict(pkg)
+    new_pkg["headline"] = nh
+    if nb and nb != body:
+        paras = [p.strip() for p in re.split(r"\n\s*\n", nb) if p.strip()]
+        if len(paras) >= 2:
+            new_pkg["lead"], new_pkg["context"] = paras[0], "\n\n".join(paras[1:])
+    ok = bool(res.get("ok")) and not det
+    return ok, new_pkg, "; ".join((issues + det)[:5])
 
 
 # ── Dedicated Amharic Desk: Glossary + Blind Back-Translation Verifier (from sekela_amharic_desk.py) ──
@@ -3269,7 +3352,7 @@ _DESK_EDITOR_SYSTEM = (
 
 def _desk_llm_low_temp(system_prompt, user_prompt):
     txt, _ = llm_write(user_prompt, system=system_prompt, max_tokens=1100, temperature=0.2,
-                       allow_gemini=True, models=NEWS_WRITER_MODELS)
+                       allow_gemini=True, models=NEWS_WRITER_MODELS, gemini_first=True)
     return txt or ""
 
 
@@ -3384,6 +3467,17 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         for _k in ("headline", "lead", "context"):
             if pkg.get(_k):
                 pkg[_k] = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(pkg[_k])))
+        if NEWS_AMHARIC_GUARD:
+            try:
+                _g_ok, _g_pkg, _g_why = amharic_gate_pkg(pkg, facts or topic)
+            except Exception as _ge:
+                log.warning("Amharic gate skipped safely: %s", short_reason(_ge, 120))
+                _g_ok, _g_pkg, _g_why = True, pkg, ""
+            if not _g_ok:
+                log.warning("Amharic gate rejected draft '%s': %s", pkg.get("headline", ""), _g_why)
+                _last_ai_error["hunt"] = "የአማርኛ ጥራት ማጣሪያ ውድቅ አደረገ: " + short_reason(_g_why, 70)
+                return None
+            pkg = _g_pkg
         re_ed = assemble_news_post(pkg, facts or "", sources, unverified and segment != "bego", brand, segment=segment)
         if re_ed:
             post, headline = re_ed
@@ -4397,26 +4491,27 @@ HUNT_HEADERS = {
     "coffee": "☕ ሄኖክ፣ አዲስ የሰከላ ኮፊ ታይም ቫይራል ታሪክ አዘጋጅቼልሃለሁ! ፖስት እናድርገው?",
 }
 HUNT_FOCUS = {
-    "media": ("Ethiopia & Global: Ethiopian PM/government official pages & ministries, state/independent outlets (Fana, EBC, ENA, "
-              "Addis Standard, Borkena, Capital, Addis Fortune, Sheger FM), Ethiopian activists & social media (TikTok, YouTube, X, "
-              "public Facebook pages, Tikvah, Gursha, Behaja), economy/birr/jobs, AI/tech updates, Addis Ababa local life, and major global events"),
+    "media": ("ETHIOPIA ONLY: Ethiopian politics & governance (PM/government official pages, parliament, ministries), economy/birr/NBE/jobs, "
+              "Addis Ababa local life & public alerts, social & community news, state/independent outlets (Fana, EBC, ENA, Walta, "
+              "Addis Standard, Borkena, Capital, Addis Fortune, The Reporter, Sheger FM), Ethiopian activists & social media (TikTok, YouTube, X, "
+              "public Facebook pages, Tikvah, Gursha, Behaja). NO foreign AI/tech or global news unless it directly affects Ethiopia"),
     "sport": ("Men's top-flight football (Arsenal, Man United, Man City, Liverpool, Chelsea, Real Madrid, Barcelona, Premier League, "
               "Champions League, La Liga), LiveScore live results/standings/fixtures/announcements, Ethiopian sports media & Arsenal/ManUtd "
               "Ethiopian fan communities, plus Ethiopian athletics. EXCLUDE obscure women's club transfers."),
 }
 
-PRIORITY_TOPICS = ("economy", "tech", "addis", "diplomacy", "social", "culture", "coffee", "politics")
+PRIORITY_TOPICS = ("politics", "economy", "addis", "social", "diplomacy", "culture", "coffee")
 TOPIC_DESK = {
     "politics": "Politics & Governance (peaceful, factual): House of Peoples' Representatives sessions and PM Q&A, Council of Ministers decisions, new laws/proclamations, NEBE and party statements, Federal Supreme Court, regional councils",
     "economy": "Economy, NBE, Ministries & Business: National Bank (NBE), Finance/Trade/Agriculture/Revenue/Labor ministries, birr, banks, jobs",
-    "tech": "ALL AI, Software & Tech Launches: ANY new AI model/tool/app/software/hardware announcement worldwide (OpenAI, Gemini, Claude, DeepSeek, Grok, Qwen, Mistral, Runway, Cursor, Meta, Apple, Google, Microsoft) + Ethio Telecom, Telebirr, MInT, startups",
+    "tech": "Ethiopian Tech only: Ethio Telecom, Telebirr, Safaricom Ethiopia, MInT, Ethiopian startups and digital services (no foreign AI/tech launches)",
     "addis": "Addis Ababa, Utilities & Public Alerts: EEU power outage schedules, AAWSA water notices, roads, Immigration/Passport, Ethiopian Airlines, Mayor",
-    "diplomacy": "Diplomacy & Global News: US, UK, Europe, Asia, China-US-Ethiopia ties, AU, Foreign Affairs, major world events",
+    "diplomacy": "Ethiopia's Diplomacy: Ethiopia-US/UK/EU/China/Gulf ties, AU, Foreign Affairs ministry, global events only where Ethiopia is directly involved",
     "social": "TikTok, YouTube, X & Creator Trends: TikTok Creative Awards/leaderboards, YouTubers, Instagram, X/Twitter activists, private media",
     "culture": "Culture, Faith & Community: Ethiopian Orthodox & Islamic community announcements, holidays, music, film, tourism (strictly peaceful)",
     "coffee": "Sekela Coffee Time: surprising, funny, educational, or weird-but-true viral human-interest stories from ANY field",
 }
-TOPIC_WHEEL = ["addis", "economy", "social", "politics", "diplomacy", "culture", "economy", "addis", "coffee", "tech", "social", "economy"]
+TOPIC_WHEEL = ["addis", "economy", "social", "politics", "diplomacy", "culture", "economy", "addis", "coffee", "politics", "social", "economy"]
 _wheel = {"media": 0}
 _TOPIC_WORDS = {
     "economy": ["economy", "economic", "business", "bank", "inflation", "birr", "exchange rate", "trade", "export",
@@ -4449,7 +4544,7 @@ def classify_topic(text):
     best = max(scores.values())
     if best == 0:
         return "other"
-    order = list(PRIORITY_TOPICS) + ["politics", "conflict"]
+    order = list(PRIORITY_TOPICS) + ["tech", "politics", "conflict"]
     return next(k for k in order if scores.get(k) == best)
 
 
@@ -4508,7 +4603,7 @@ DEFAULT_FEEDS = {
         "Capital Ethiopia|https://www.capitalethiopia.com/feed/,"
         "Addis Fortune|https://addisfortune.news/feed/,"
         "The Reporter Ethiopia|https://www.thereporterethiopia.com/feed/,"
-        "Ethio Negari|https://ethionegari.com/feed/,Zehabesha|https://zehabesha.com/feed/,TechCrunch AI|https://techcrunch.com/category/artificial-intelligence/feed/,The Verge AI|https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"
+        "Ethio Negari|https://ethionegari.com/feed/,Zehabesha|https://zehabesha.com/feed/"
     ),
     "sport": (
         "BBC Sport|https://feeds.bbci.co.uk/sport/football/rss.xml,"
@@ -4795,8 +4890,9 @@ GOOGLE_NEWS_QUERIES = {
         ("አዲስ አበባ", "am", "ET", "ET:am"),
         ("ብር ምንዛሪ ብሔራዊ ባንክ", "am", "ET", "ET:am"),
         ("Ethiopia economy OR telecom OR bank OR ministry", "en-ET", "ET", "ET:en"),
-        ("Ethiopia AI OR tech OR startup", "en-ET", "ET", "ET:en"),
-        ("Trump OR China OR Russia summit OR world breaking news", "en-ET", "ET", "ET:en"),
+        ("ጠቅላይ ሚኒስትር OR ምክር ቤት OR ፓርላማ", "am", "ET", "ET:am"),
+        ("Ethiopia politics OR parliament OR prime minister", "en-ET", "ET", "ET:en"),
+        ("Ethiopia community OR health OR education OR flood", "en-ET", "ET", "ET:en"),
     ],
     "sport": [
         ("ዋሊያዎቹ OR ኢትዮጵያ እግር ኳስ", "am", "ET", "ET:am"),
@@ -4859,12 +4955,17 @@ def fetch_tg_channel_items(brand="media", max_age_hours=24, per_channel=3):
     return out
 
 
+_FOREIGN_TECH_FEED_RE = re.compile(r"techcrunch|the\s*verge|theverge|wired\.com|engadget|arstechnica|ars technica|venturebeat|mashable|gizmodo|9to5", re.I)
+
+
 def fetch_feed_items(brand="media", max_age_hours=24, per_feed=5):
     env_name = "NEWS_RSS_FEEDS" if brand == "media" else "SPORT_RSS_FEEDS"
     spec = os.environ.get(env_name, DEFAULT_FEEDS[brand])
     feeds = []
     for item in [x for x in spec.split(",") if "|" in x]:
         name, url = [x.strip() for x in item.split("|", 1)]
+        if brand == "media" and not NEWS_ALLOW_FOREIGN_TECH and _FOREIGN_TECH_FEED_RE.search(f"{name} {url}"):
+            continue  # Media desk = Ethiopian news only (also guards against an old NEWS_RSS_FEEDS env value)
         feeds.append((name, url, max_age_hours, 2 if (brand == "media" and "bbc" in name.lower()) else per_feed))
     per = {}
     if feeds:
@@ -4901,6 +5002,28 @@ def _outlet_key(story):
     return first.split(" ")[0]
 
 
+_ETH_STORY_RE = re.compile(
+    r"(?<![a-z])(?:ethiopi\w*|addis|abyssinia|oromia|amhara|tigray|sidama|dire dawa|hawassa|bahir dar|mekelle|walia|birr|fana|ebc|ena|walta|"
+    r"tikvah|mereja|sheger|nbe|telebirr|ethio ?telecom|habesha)(?![a-z])|"
+    r"ኢትዮ|አዲስ አበባ|ዋልያ|ኦሮሚያ|አማራ|ትግራይ|ሲዳማ|ድሬዳዋ|ሐዋሳ|ሀዋሳ|አዳማ|ባህር ዳር|መቀሌ|ጎንደር|ቢሾፍቱ|ሐበሻ|"
+    r"(?<![\u1200-\u137F])[በየለከ]?ብር(?![\u1200-\u137F])", re.I)
+_ETH_OUTLET_RE = re.compile(r"fana|walta|(?<![a-z])ena(?![a-z])|(?<![a-z])ebc(?![a-z])|addis standard|capital ethiopia|addis fortune|"
+                            r"reporter ethiopia|ethio negari|zehabesha|sheger|tikvah|tg\s*@", re.I)
+
+
+def story_is_ethiopian(st):
+    """Strict Ethiopian-story test for the Media desk (word-boundary signals + Ethiopian outlets/Telegram channels)."""
+    text = f"{st.get('title', '')} {st.get('summary', '')}"
+    return bool(_ETH_STORY_RE.search(text) or _ETH_OUTLET_RE.search(str(st.get("outlets", ""))))
+
+
+def story_has_real_photo(st):
+    for u in [st.get("image")] + list(st.get("images") or []):
+        if isinstance(u, str) and u.startswith(("http://", "https://")) and not _PIPE_JUNK_RE.search(u):
+            return True
+    return False
+
+
 def pick_story(fresh, brand, desk=None, strict=False):
     recent_o = recent_outlets[brand][-2:]
     window = recent_picks[brand][-(BALANCE_WINDOW - 1):]
@@ -4931,17 +5054,20 @@ def pick_story(fresh, brand, desk=None, strict=False):
 
     _ETH_SIGNALS = ("ኢትዮ", "አዲስ", "ብር", "ዋልያ", "ethiopia", "addis", "walia", "fana", "ebc", "ena", "walta", "tikvah", "mereja", "capital", "fortune", "reporter", "sheger")
 
-    def _is_eth(st):
+    def _is_eth_legacy(st):
         blob = f"{st.get('outlets', '')} {st.get('title', '')} {st.get('summary', '')}".lower()
         return any(k in blob for k in _ETH_SIGNALS) or str(st.get("outlets", "")).lower().startswith(("tg@", "tg @"))
+
+    # Media: strict word-boundary test (the legacy substring test matched "capital"/"ena"/"reporter" inside foreign tech stories).
+    _is_eth = story_is_ethiopian if brand == "media" else _is_eth_legacy
 
     _last_social = bool(recent_picks[brand]) and recent_picks[brand][-1].get("src") == "social"
 
     def rank(st):
         outlet, topic = info(st)
         learned = -wmap.get(topic, 1.0)
-        eth_pri = 0 if _is_eth(st) else 1
-        has_img = 0 if (st.get("image") or st.get("images")) else 1
+        eth_pri = 0 if _is_eth(st) else (2 if (brand == "media" and topic == "tech") else 1)  # Ethiopian < foreign < foreign tech
+        has_img = 0 if story_has_real_photo(st) else 1
         soc = 0 if (st.get("origin") == "social" and not _last_social) else 1
         if brand != "media":
             return (eth_pri, has_img, soc, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
@@ -5109,6 +5235,8 @@ def dedup_and_merge_stories(new_stories, sent_history, llm_call=None):
             "link": best["url"] or base.get("link", ""),
             "images": list(dict.fromkeys(p for s in grp for p in s["photos"])),
         })
+        if not base.get("image") and base["images"]:
+            base["image"] = base["images"][0]  # keep a real photo on the merged story
         merged_out.append(base)
     return merged_out
 
@@ -5546,6 +5674,11 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         if not fresh:
             none_streak[brand] += 1
             return "none"
+        if brand == "media" and not manual and NEWS_PHOTO_FIRST:
+            # Automatic Media scans: if any unseen Ethiopian story has a real photo, skip photo-less / foreign candidates.
+            _eth_photo = [s for s in fresh if story_is_ethiopian(s) and story_has_real_photo(s)]
+            if _eth_photo:
+                fresh = _eth_photo
 
         use_strict = (force_strict if force_strict is not None
                       else not (manual or daily["count"] == 0 or none_streak[brand] >= 1))
