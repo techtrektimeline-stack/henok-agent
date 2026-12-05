@@ -428,8 +428,11 @@ def clean_md(text):
 
 
 def took(start):
+    global _gate_status
     secs = max(1, int(round(time.time() - start)))
-    return f"⏱ የፈጀበት ጊዜ: {secs} ሰከንድ"
+    extra = f"  ·  {_gate_status}" if _gate_status else ""
+    _gate_status = ""
+    return f"⏱ የፈጀበት ጊዜ: {secs} ሰከንድ{extra}"
 
 
 def has_any(text, words):
@@ -1044,6 +1047,35 @@ _gm_dead_until = 0.0
 NEWS_AMHARIC_GUARD = os.environ.get("NEWS_AMHARIC_GUARD", "1").strip() != "0"
 NEWS_ALLOW_FOREIGN_TECH = os.environ.get("NEWS_ALLOW_FOREIGN_TECH", "0").strip() == "1"
 NEWS_PHOTO_FIRST = os.environ.get("NEWS_PHOTO_FIRST", "1").strip() != "0"
+NEWS_AMHARIC_DESK = os.environ.get("NEWS_AMHARIC_DESK", "1").strip() != "0"  # blind back-translation check (extra quota, best quality)
+_gate_status = ""
+_gate_flags = {}
+NEWS_GEMMA_API = os.environ.get("NEWS_GEMMA_API", "1").strip() != "0"  # Gemma 4 on the Gemini API: separate free quota bucket
+
+
+def _gemma_api_write(history, user_text, sys_prompt, temperature, max_tokens):
+    """Gemma 4 through the same Google AI Studio keys. It has its own free-tier quota, separate from the Gemini Flash/Pro buckets."""
+    if not (NEWS_GEMMA_API and GEMINI_API_KEY):
+        return None
+    models = [m.strip() for m in os.environ.get("GEMMA_API_MODELS", "gemma-4-31b-it,gemma-4-26b-a4b-it").split(",") if m.strip()]
+    contents = [{"role": r, "parts": [{"text": t}]} for r, t in (history or [])]
+    # Gemma has no reliable systemInstruction on the Gemini API, so the system prompt is folded into the user turn.
+    merged = f"{sys_prompt}\n\n---\n\n{user_text}" if sys_prompt else user_text
+    contents.append({"role": "user", "parts": [{"text": merged}]})
+    payload = {"contents": contents, "generationConfig": {"temperature": min(temperature, 0.6), "maxOutputTokens": max(max_tokens, 2048)}}
+    for m in models:
+        ck = "gemma:" + m
+        if time.time() < _llm_cooldowns.get(ck, 0):
+            continue
+        try:
+            text, _ = _extract(_gemini_call(m, payload, retries=1))
+            if text and text.strip():
+                log.info("written by Gemma API %s", m)
+                return clean_md(text), f"gemma:{m}"
+        except Exception as e:
+            _llm_cooldowns[ck] = time.time() + (900 if "429" in str(e) else 120)
+            log.warning("Gemma API (%s) failed: %s", m, short_reason(e, 90))
+    return None
 
 
 def _github_models_write(messages, temperature, max_tokens):
@@ -1104,6 +1136,10 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
             elif "429" in str(e) or "quota" in str(e).lower():
                 _gm_dead_until = time.time() + 600
             log.warning("Gemini-first failed, using fallback chain: %s", short_reason(e, 100))
+    if gemini_first and allow_gemini:
+        _gm4 = _gemma_api_write(history, user_text, sys_prompt, temperature, max_tokens)
+        if _gm4:
+            return _gm4
     if not gemini_first:
         _gh = _github_models_write(messages, temperature, max_tokens)
         if _gh:
@@ -1242,6 +1278,9 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
             return clean_md(text), f"gemini:{gmodel}"
         except Exception as e:
             log.error("Gemini fallback failed too: %s", e)
+        _gm4 = _gemma_api_write(history, user_text, sys_prompt, temperature, max_tokens)
+        if _gm4:
+            return _gm4
     return None, None
 
 
@@ -3230,6 +3269,7 @@ def amharic_guard(draft, source_text):
             "headline": h, "body": b, "source_text": source[:4000], "unverified_words": unv[:30]
         }, ensure_ascii=False)))
         if not isinstance(res, dict):
+            _gate_flags["judge_down"] = True
             return 8, []  # LLM judge unavailable/rate-limited: rely on deterministic checks instead of blocking all news
         try:
             sc = int(float(res.get("score")))
@@ -3288,9 +3328,33 @@ def amharic_headline_problems(headline):
     return probs
 
 
+def amharic_body_problems(text):
+    """Deterministic checks on the lead paragraph: looping/repeated words and sentences that all end with the same word."""
+    lead = re.split(r"\n\s*\n", str(text or "").strip())[0]
+    words = [w.strip("።፡፣፤,.!?\"'«»“”()") for w in lead.split()]
+    cnt = {}
+    for w in words:
+        if len(w) >= 5 and _GUARD_WORD_RE.search(w):
+            cnt[w] = cnt.get(w, 0) + 1
+    probs = []
+    reps = [w for w, c in cnt.items() if c >= 3]
+    if reps:
+        probs.append("lead repeats the same word 3+ times: " + ", ".join(reps[:3]))
+    ends = [s.split()[-1] for s in re.split(r"[።!?]", lead) if s.split()]
+    if len(ends) >= 2 and len(set(ends)) == 1 and len(ends[0]) >= 4:
+        probs.append(f"every lead sentence ends with the same word «{ends[0]}» (looping text)")
+    return probs
+
+
+def _gate_problems(headline, body):
+    return amharic_headline_problems(headline) + amharic_body_problems(body)
+
+
 def amharic_gate_pkg(pkg, source_text):
     """Returns (ok, pkg, reason). Runs amharic_guard (lexicon + native judge + one rewrite round); if the headline still has
     deterministic problems, does one targeted rewrite; rejects when it cannot be fixed. Fails open if every AI judge is down."""
+    global _gate_status
+    _gate_flags.clear()
     head = str(pkg.get("headline") or "").strip()
     lead = str(pkg.get("lead") or "").strip()
     ctx = str(pkg.get("context") or "").strip()
@@ -3298,7 +3362,7 @@ def amharic_gate_pkg(pkg, source_text):
     res = amharic_guard({"headline": head, "body": body}, source_text)
     nh, nb = (res.get("headline") or head).strip(), (res.get("body") or body).strip()
     issues = list(res.get("issues") or [])
-    det = amharic_headline_problems(nh)
+    det = _gate_problems(nh, nb)
     if det:
         fixed = _pipe_parse_json(_guard_fix_call(_GUARD_FIX_SYSTEM, json.dumps({
             "headline": nh, "body": nb, "source_text": str(source_text or "")[:4000],
@@ -3309,14 +3373,30 @@ def amharic_gate_pkg(pkg, source_text):
             nums = lambda t: set(re.findall(r"\d+", t.replace(",", "")))
             if not (nums(f"{fh} {fb}") - nums(f"{nh} {nb} {source_text}")):
                 nh, nb = _norm_amharic_digits(fh), _norm_amharic_digits(fb)
-        det = amharic_headline_problems(nh)
+        det = _gate_problems(nh, nb)
+    desk_ok = True
+    if NEWS_AMHARIC_DESK and nb:
+        try:
+            desk_ok, dh, db, desk_issues = desk_verify_and_repair(nh, nb, source_text)
+            issues += [str(x) for x in desk_issues][:3]
+            _n = lambda t: set(re.findall(r"\d+", t.replace(",", "")))
+            if dh and db and not (_n(f"{dh} {db}") - _n(f"{nh} {nb} {source_text}")):
+                nh, nb = dh, db
+            det = _gate_problems(nh, nb)
+        except Exception as _de:
+            log.info("Amharic desk check skipped: %s", short_reason(_de, 100))
     new_pkg = dict(pkg)
     new_pkg["headline"] = nh
     if nb and nb != body:
         paras = [p.strip() for p in re.split(r"\n\s*\n", nb) if p.strip()]
         if len(paras) >= 2:
             new_pkg["lead"], new_pkg["context"] = paras[0], "\n\n".join(paras[1:])
-    ok = bool(res.get("ok")) and not det
+    ok = bool(res.get("ok")) and not det and desk_ok
+    _changed = (nh != head) or (nb != body)
+    _st = "⛔ ውድቅ" if not ok else ("✏️ ተስተካክሏል" if _changed else "✅ አልፏል")
+    if _gate_flags.get("judge_down"):
+        _st += " (AI ኮታ ስለሌለ ከፊል ፍተሻ)"
+    _gate_status = f"🔎 አማርኛ QA: {_st}"
     return ok, new_pkg, "; ".join((issues + det)[:5])
 
 
@@ -5418,6 +5498,7 @@ def fix_common_amharic_errors(text):
             break
         t = t2
     t = t.translate(str.maketrans("፩፪፫፬፭፮፯፰፱", "123456789"))
+    t = t.replace("፡፡", "።")  # old double-colon full stop -> modern ።
     t = re.sub(r"\s+([፣፤።!?])", r"\1", t)
     t = re.sub(r"([።!?])([ሀ-፼A-Za-z])", r"\1 \2", t)
     return re.sub(r"[ \t]{2,}", " ", t).strip()
@@ -5782,7 +5863,7 @@ def _key_advice():
     if "401" in gm or "API key not valid" in gm:
         tips.append("🔑 GEMINI_API_KEY ልክ አይደለም (401) — aistudio.google.com/apikey ላይ አዲስ ቁልፍ ፍጠርና Render ላይ ቀይር (ያለ ክፍተት/ትዕምርተ ጥቅስ)")
     elif "429" in gm:
-        tips.append("⏳ Gemini ኮታ አልቋል (429) — ሌላ ቁልፍ ጨምር (GEMINI_API_KEYS በኮማ) ወይም ጠብቅ")
+        tips.append("⏳ Gemini ኮታ አልቋል (429) — ሌላ ቁልፍ ጨምር (GEMINI_API_KEY ውስጥ በኮማ ለይተህ) ወይም ጠብቅ")
     if "429" in orr:
         tips.append("💳 OpenRouter የቀን ገደብ አልቋል (429) — openrouter.ai ላይ credits ጨምር፣ NEWS_WRITER_MODELS ውስጥ ':free' ሞዴል አለመኖሩን አረጋግጥ")
     return ("\n" + "\n".join(tips)) if tips else ""
