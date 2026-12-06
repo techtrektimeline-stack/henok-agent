@@ -1494,7 +1494,7 @@ NEWS_BRIEF = (
     "===HEADLINE===\n4-6 meaningful words. Natural, grammatically correct Amharic; "
     "one clear and compelling news angle (for AI/tech topics, prefer curiosity hooks like 'አዲሱ X ምንድነው?' or 'X ከ Y በምን ይለያል?'). "
     "No quotes, emoji or full stop. Do not translate an English headline literally.\n"
-    "===LEAD===\n1-2 natural Amharic sentences (25-40 words total) forming a SCROLL-STOPPING HOOK: open with the single most surprising concrete fact, number, name or "
+    "===LEAD===\nONE short natural Amharic sentence (10-18 words, MAX 120 characters) forming a SCROLL-STOPPING HOOK: open with the single most surprising concrete fact, number, name or "
     "open question taken from the story itself, create a curiosity gap and hold back the key payoff so Facebook/Telegram readers tap 'See More'. "
     "Vary the opening style (surprising fact / question / contrast), avoid stale openers like 'ሰበር ዜና' unless it is truly breaking, never invent facts or use empty clickbait. "
     "Do not repeat the headline as a sentence.\n"
@@ -2285,7 +2285,46 @@ def _is_article_url(u):
     return len(path) > 3
 
 
-def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra_images=None):
+_TEAM_PATTERNS = {
+    "man_utd": r"(?<![a-z])man(?:chester)?\.?\s*(?:utd|united)(?![a-z])|ማን(?:ቸስተር|ችስተር)?\s*ዩናይትድ",
+    "man_city": r"(?<![a-z])man(?:chester)?\.?\s*city(?![a-z])|ማን(?:ቸስተር|ችስተር)?\s*ሲቲ",
+    "liverpool": r"liverpool|ሊቨርፑል", "arsenal": r"arsenal|አርሰናል", "chelsea": r"chelsea|ቼልሲ",
+    "tottenham": r"tottenham|(?<![a-z])spurs(?![a-z])|ቶተንሃም", "newcastle": r"newcastle|ኒውካስል",
+    "aston_villa": r"aston villa|አስቶን ቪላ", "west_ham": r"west ham|ዌስትሃም",
+    "barcelona": r"barcelona|(?<![a-z])bar[cç]a(?![a-z])|ባርሴሎና|ባርሳ", "real_madrid": r"real madrid|ሪያል ማድሪድ",
+    "atletico": r"atl[eé]tico|አትሌቲኮ", "bayern": r"bayern|ባየርን|ባየር ሙኒክ", "dortmund": r"dortmund|ዶርትሙንድ",
+    "juventus": r"juventus|(?<![a-z])juve(?![a-z])|ጁቬንቱስ", "ac_milan": r"ac milan|(?<![a-z])milan(?![a-z])|ኤሲ ሚላን|ሚላን",
+    "inter": r"inter milan|internazionale|ኢንተር(?!ኔት)", "napoli": r"napoli|ናፖሊ",
+    "psg": r"(?<![a-z])psg(?![a-z])|paris saint|ፒኤስጂ|ፓሪስ ሳንጀርሜን",
+}
+_TEAM_COMPILED = {k: re.compile(v, re.I) for k, v in _TEAM_PATTERNS.items()}
+
+
+def teams_in(text):
+    t = re.sub(r"[-_/.+]", " ", str(text or ""))
+    return {k for k, rx in _TEAM_COMPILED.items() if rx.search(t)}
+
+
+def photo_team_conflict(story_text, cand_text):
+    """True when the story names club(s) and the photo's page/caption/filename names OTHER club(s) only (e.g. Barca poster on a Man Utd story)."""
+    s, c = teams_in(story_text), teams_in(cand_text)
+    return bool(s and c and not (s & c))
+
+
+def _page_context(html):
+    parts = []
+    for rx in (r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)',
+               r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title["\']',
+               r"<title[^>]*>(.*?)</title>",
+               r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)'):
+        m = re.search(rx, html[:60000], re.S | re.I)
+        if m:
+            parts.append(html_lib.unescape(m.group(1)))
+    return " ".join(parts)[:600]
+
+
+def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra_images=None, story_text=None):
+    _hint = story_text or topic_hint or ""
     raw_cands = [u for u in ([direct_image] + list(extra_images or [])) if u]
     unused_cands = [u for u in raw_cands if u not in _used_photo_urls]
     for cand_pool in (unused_cands, raw_cands):
@@ -2293,7 +2332,7 @@ def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra
             continue
         scored = []
         for u in list(dict.fromkeys(cand_pool))[:6]:
-            if _LOGO_HINTS.search(u):
+            if _LOGO_HINTS.search(u) or (_hint and photo_team_conflict(_hint, urlparse(u).path)):
                 continue
             b = download_photo(u)
             if not b:
@@ -2319,6 +2358,9 @@ def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra
                 _eu = f"https://t.me/{_tg_m.group(1)}/{_tg_m.group(2)}?embed=1"
                 r = requests.get(_eu, headers=_PHOTO_HEADERS, timeout=10, allow_redirects=True)
                 if r.status_code == 200:
+                    _tgt = re.search(r"tgme_widget_message_text[^>]*>(.*?)</div>", r.text, re.S)
+                    if _hint and _tgt and photo_team_conflict(_hint, re.sub(r"<[^>]+>", " ", _tgt.group(1))):
+                        continue
                     for img in re.findall(r"tgme_widget_message_photo_wrap[^>]+background-image:url\([\'\"]([^\'\"]+)[\'\"]\)", r.text):
                         b = download_photo(img, referer=_eu)
                         if b:
@@ -2336,6 +2378,9 @@ def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra
             if r.status_code != 200 or "html" not in r.headers.get("Content-Type", ""):
                 continue
             html = r.text[:250000]
+            if _hint and photo_team_conflict(_hint, _page_context(html)):
+                log.info("photo skipped (other club on page): %s", short_reason(u, 80))
+                continue
             for rx in _META_IMG:
                 for m in rx.finditer(html):
                     img = urljoin(r.url, html_lib.unescape(m.group(1)).strip())
@@ -2945,9 +2990,10 @@ def _news_story_items(query):
                 items.append((html_lib.unescape(tt.group(1)), unquote(q[0]) if q else link))
     except Exception as e:
         log.info("bing story search skipped: %s", short_reason(e, 80))
-    if len(items) < 4:
+    _gloc = "hl=am&gl=ET&ceid=ET:am" if re.search(r"[\u1200-\u137F]", query) else "hl=en-US&gl=US&ceid=US:en"
+    if len(items) < 4 or _gloc.startswith("hl=am"):
         try:
-            r = requests.get(f"https://news.google.com/rss/search?q={quote_plus(query[:110] + ' when:2d')}&hl=en-US&gl=US&ceid=US:en",
+            r = requests.get(f"https://news.google.com/rss/search?q={quote_plus(query[:110] + ' when:2d')}&{_gloc}",
                              headers=_PHOTO_HEADERS, timeout=8)
             if r.status_code == 200:
                 for chunk in r.text.split("<item>")[1:7]:
@@ -2973,7 +3019,8 @@ def _news_image_urls(query, want=3, exclude=()):
     if len(qt) < 2:
         return []
     _min_ov = 2 if len(qt) >= 3 else 1
-    items = [(ti, u) for ti, u in _news_story_items(query) if len(qt & _rel_tokens(ti)) >= _min_ov][:8]
+    items = [(ti, u) for ti, u in _news_story_items(query)
+             if len(qt & _rel_tokens(ti)) >= _min_ov and not photo_team_conflict(query, ti)][:8]
     if not items:
         return []
 
@@ -2983,6 +3030,8 @@ def _news_image_urls(query, want=3, exclude=()):
             if r.status_code != 200 or "html" not in r.headers.get("Content-Type", ""):
                 return None
             page = r.text[:250000]
+            if photo_team_conflict(query, _page_context(page)):
+                return None
             for rx in _META_IMG[:3]:
                 mm = rx.search(page)
                 if not mm:
@@ -3026,7 +3075,8 @@ def _resolve_card_bg(pkg_image, brand, segment, photo_urls=None, story_image=Non
     """Priority: 1) custom_photo / real source photo -> 1b) real photo of the same story from other outlets -> 2) AI only if NEWS_ALLOW_AI_IMAGE=1 or Sekela Day -> 3) clean backdrop."""
     if custom_photo:
         return custom_photo, True, False
-    real = find_real_photo(list(photo_urls or []) + [u for _, u in (sources or [])[:5]], story_image, topic_hint=pkg_image, extra_images=extra_images)
+    real = find_real_photo(list(photo_urls or []) + [u for _, u in (sources or [])[:5]], story_image, topic_hint=pkg_image, extra_images=extra_images,
+                           story_text=search_query or pkg_image)
     if real:
         return real, True, False
     if search_query and NEWS_EXTRA_PHOTOS:
@@ -3547,6 +3597,12 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         for _k in ("headline", "lead", "context"):
             if pkg.get(_k):
                 pkg[_k] = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(pkg[_k])))
+        _lead0 = str(pkg.get("lead") or "").strip()
+        _sents = [x.strip() for x in re.split(r"(?<=[።!?])\s+", _lead0) if x.strip()]
+        if len(_lead0) > 170 and len(_sents) >= 2 and len(_sents[0]) >= 40:
+            # hook too long for a feed: keep the first sentence as the hook, move the rest into the context
+            pkg["lead"] = _sents[0]
+            pkg["context"] = (" ".join(_sents[1:]) + " " + str(pkg.get("context") or "")).strip()
         if NEWS_AMHARIC_GUARD:
             try:
                 _g_ok, _g_pkg, _g_why = amharic_gate_pkg(pkg, facts or topic)
@@ -4574,7 +4630,7 @@ HUNT_FOCUS = {
     "media": ("ETHIOPIA ONLY: Ethiopian politics & governance (PM/government official pages, parliament, ministries), economy/birr/NBE/jobs, "
               "Addis Ababa local life & public alerts, social & community news, state/independent outlets (Fana, EBC, ENA, Walta, "
               "Addis Standard, Borkena, Capital, Addis Fortune, The Reporter, Sheger FM), Ethiopian activists & social media (TikTok, YouTube, X, "
-              "public Facebook pages, Tikvah, Gursha, Behaja). NO foreign AI/tech or global news unless it directly affects Ethiopia"),
+              "public Facebook pages, Tikvah, Gursha, Behaja). NO sports of any kind (Sekela Sport covers them) and NO foreign AI/tech or global news unless it directly affects Ethiopia"),
     "sport": ("Men's top-flight football (Arsenal, Man United, Man City, Liverpool, Chelsea, Real Madrid, Barcelona, Premier League, "
               "Champions League, La Liga), LiveScore live results/standings/fixtures/announcements, Ethiopian sports media & Arsenal/ManUtd "
               "Ethiopian fan communities, plus Ethiopian athletics. EXCLUDE obscure women's club transfers."),
@@ -5104,6 +5160,18 @@ def story_has_real_photo(st):
     return False
 
 
+_MEDIA_SPORT_AM_RE = re.compile(r"እግር ኳስ|ፕሪሚየር ሊግ|ቻምፒዮንስ ሊግ|ሻምፒየንስ ሊግ|ተጫዋች|አሰልጣኝ|ዋንጫ|አትሌት|ማራቶን|ኦሎምፒክ|ስፖርት|ዝውውር")
+
+
+def story_is_sport(st):
+    """True for sport stories (football, athletics, boxing, motorsport...). Media desk must not carry them: Sekela Sport owns sport."""
+    text = f"{st.get('title', '')} {st.get('summary', '')} {st.get('facts', '')}"
+    if has_any(str(st.get("title", "")), SPORT_WORDS):
+        return True
+    return bool(_SP_FOOTBALL_RE.search(text) or _SP_OTHER_RE.search(text) or _SP_MOTOR_RE.search(text)
+                or _MEDIA_SPORT_AM_RE.search(text) or teams_in(text))
+
+
 def pick_story(fresh, brand, desk=None, strict=False):
     recent_o = recent_outlets[brand][-2:]
     window = recent_picks[brand][-(BALANCE_WINDOW - 1):]
@@ -5352,6 +5420,9 @@ def filter_relevant_images(story_title, story_text, candidates, llm_call=None):
         story = _pipe_tokens(f"{story_title} {str(story_text)[:800]}")
         keep = {i for i, c in enumerate(pool)
                 if len(story & _pipe_tokens(f"{c.get('source_title')} {c.get('caption')} {urlparse(c['url']).path.rsplit('/', 1)[-1]}")) >= 2}
+    _st = f"{story_title} {str(story_text)[:800]}"
+    keep = {i for i in keep if not photo_team_conflict(
+        _st, f"{pool[i].get('source_title')} {pool[i].get('caption')} {urlparse(pool[i]['url']).path}")}
     return [c for i, c in enumerate(pool) if i in keep]
 
 
@@ -5691,7 +5762,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                     and not is_seen(f"{s['title']} {s['summary']}")]
 
         if brand == "media":
-            rss_pool = [it for it in rss_pool if not has_any(it["title"], SPORT_WORDS)]
+            rss_pool = [it for it in rss_pool if not story_is_sport(it)]
         else:
             _eth_terms = ("ethiopia", "ethiopian", "walia", "walias", "ዋልያ", "ኢትዮጵያ", "ኢትዮጵያዊ")
             _sport_skip = ("women's", "womens", "wsl", "femeni", "golf", "tennis", "cricket", "rugby", "baseball",
@@ -5734,7 +5805,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                 scan_sources = list(scan_sources or []) + list(_t_sources or [])
         combined = [s for s in (list(stories) + feed_stories)
                     if safety_gate_check(f"{s.get('title','')} {s.get('summary','')}")
-                    and (brand == "media" or _sport_allowed(s))
+                    and ((brand == "media" and not story_is_sport(s)) or (brand != "media" and _sport_allowed(s)))
                     and not re.search(r"\b(2020|2021|2022|2023|2024)\b", f"{s.get('title','')} {s.get('summary','')}")]
         _hist_items = []
         for d in list(drafts.values())[-40:]:
@@ -6250,7 +6321,7 @@ def _google_news_photo(query):
             u = _gnews_resolve(html_lib.unescape(mm.group(1)).strip()) if mm else None
             if u:
                 urls.append(u)
-        return find_real_photo(urls, max_pages=3) if urls else None
+        return find_real_photo(urls, max_pages=3, story_text=query) if urls else None
     except Exception as e:
         log.info("google news photo search skipped: %s", short_reason(e, 80))
         return None
@@ -6276,7 +6347,7 @@ def _bing_news_photo(query):
             link = html_lib.unescape(mm.group(1)).strip()
             q = parse_qs(urlparse(link).query).get("url")
             urls.append(unquote(q[0]) if q else link)
-        return find_real_photo(urls, max_pages=3) if urls else None
+        return find_real_photo(urls, max_pages=3, story_text=query) if urls else None
     except Exception as e:
         log.info("news photo search skipped: %s", short_reason(e, 80))
         return None
@@ -8210,15 +8281,35 @@ def fb_window(brand, days):
                 out["_notes"].append(f"Insights ({metric}): " + short_reason(e, 110))
     rich = ("message,created_time,permalink_url,shares,reactions.summary(total_count).limit(0),"
             "comments.summary(total_count).limit(0)")
-    posts_raw, last_err = [], None
-    for edge, fields in (("posts", rich), ("published_posts", rich), ("feed", rich), ("posts", "message,created_time")):
+    posts_raw, last_err, _edge_n, _seen_k = [], None, {}, set()
+    _edges = (("posts", rich), ("published_posts", rich), ("feed", rich),
+              ("videos", "description,created_time,permalink_url"), ("video_reels", "description,created_time,permalink_url"))
+    for edge, fields in _edges:
         try:
-            posts_raw = _fb_request("GET", f"{pid}/{edge}", params={"fields": fields, "limit": 40}, timeout=45,
-                                    brand=brand).get("data", [])
-            if posts_raw:
-                break
+            data = _fb_request("GET", f"{pid}/{edge}", params={"fields": fields, "limit": 50}, timeout=45,
+                               brand=brand).get("data", [])
         except FBError as e:
             last_err = e
+            if edge == "posts":  # minimal-field retry (older tokens)
+                try:
+                    data = _fb_request("GET", f"{pid}/posts", params={"fields": "message,created_time", "limit": 50},
+                                       timeout=45, brand=brand).get("data", [])
+                except FBError as e2:
+                    last_err = e2
+                    continue
+            else:
+                continue
+        _edge_n[edge] = len(data)
+        for p in data:
+            p.setdefault("message", p.get("description") or "")
+            _k = ((p.get("created_time") or "")[:16], re.sub(r"\s+", " ", p.get("message") or "")[:25])
+            if _k in _seen_k:
+                continue
+            _seen_k.add(_k)
+            posts_raw.append(p)
+    posts_raw.sort(key=lambda x: x.get("created_time") or "", reverse=True)
+    if _edge_n:
+        out["_notes"].append("Post sources: " + ", ".join(f"{k}={v}" for k, v in _edge_n.items()))
     if not posts_raw and last_err is not None:
         out["_notes"].append("Posts: " + _fb_err_text(last_err))
     day_eng, tot_r = {}, [0, 0, 0, 0]
