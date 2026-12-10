@@ -2159,9 +2159,10 @@ def _wiki_real_photo(query):
         pages = (r.json().get("query") or {}).get("pages") or {}
         for pg in pages.values():
             src_u = (pg.get("thumbnail") or {}).get("source")
-            if src_u:
+            if src_u and src_u not in _used_photo_urls:
                 b = download_photo(src_u)
                 if b:
+                    _mark_photo_used(src_u)
                     return b
     except Exception:
         pass
@@ -2369,6 +2370,10 @@ def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra
             except Exception:
                 pass
             continue
+        if "news.google.com/" in str(u):
+            _resolved = _gnews_resolve(u)
+            if _resolved:
+                u = _resolved
         if not _is_article_url(u):
             continue
         seen.add(u)
@@ -3082,10 +3087,20 @@ def _resolve_card_bg(pkg_image, brand, segment, photo_urls=None, story_image=Non
     if search_query and NEWS_EXTRA_PHOTOS:
         try:
             _u = _news_image_urls(search_query, want=1)
-            if _u and _photo_bytes(_u[0]):
-                return _photo_bytes(_u[0]), True, False
+            if _u:
+                _b = _photo_bytes(_u[0])
+                if _b:
+                    _mark_photo_used(_u[0])
+                    return _b, True, False
         except Exception as e:
             log.info("same-story photo search skipped: %s", short_reason(e, 80))
+    if pkg_image or search_query:
+        try:
+            _wb = _wiki_real_photo(f"{pkg_image or ''} {search_query or ''}")
+            if _wb:
+                return _wb, True, False
+        except Exception:
+            pass
     if NEWS_ALLOW_AI_IMAGE or segment == "day":
         ai_bg, is_ai = fetch_image(build_image_prompt(pkg_image, brand, segment=segment), brand=brand, segment=segment)
         if ai_bg:
@@ -3801,9 +3816,14 @@ def draft_keyboard(did, brand, swap=True):
     kb = types.InlineKeyboardMarkup()
     kb.add(
         types.InlineKeyboardButton("✅ አጽድቅና ፖስት አድርግ", callback_data=f"ok:{did}"),
-        types.InlineKeyboardButton("✏️ አስተካክል", callback_data=f"de:{did}"),
-        types.InlineKeyboardButton("🖼️ ፎቶ ቀይር", callback_data=f"dp:{did}"),
         types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"no:{did}"),
+    )
+    kb.add(
+        types.InlineKeyboardButton("✏️ ጽሑፍ አስተካክል", callback_data=f"de:{did}"),
+        types.InlineKeyboardButton("🖼️ ፎቶ ቀይር", callback_data=f"dp:{did}"),
+    )
+    kb.add(
+        types.InlineKeyboardButton("🔄 ጽሑፍና ፖስተር መልሰህ ቼክ አድርግ", callback_data=f"dr:{did}"),
     )
     if swap:
         kb.add(
@@ -4180,6 +4200,123 @@ def edit_draft_action(chat_id, did, user_input):
         drafts.pop(did, None)
     _save_drafts_disk()
     present_draft(chat_id, "", nd, "✏️ ረቂቁ ተስተካክሏል — እንደገና እየው")
+
+
+def auto_swap_draft_photo(chat_id, did):
+    with state_lock:
+        d = drafts.get(did)
+    if not d:
+        bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ከማህደረ ትውስታ ተሰርዟል 🙏")
+        return
+    ack_id = send_progress(chat_id, "🔍 ሄኖክ፣ ለዚህ ዜና ሌላ ትክክለኛ ፎቶ እየፈለግኩ ነው...")
+    try:
+        b, seg, hl = d["brand"], d.get("segment"), d["headline"]
+        pkg = d.get("pkg") or {}
+        exclude = list(d.get("raw_photos") or [])
+        for _u in exclude:
+            _mark_photo_used(_u)
+        src_urls = [u for _, u in (d.get("sources") or []) if u]
+        sq = f"{hl} {d.get('facts', '')[:120]}".strip()[:120]
+        new_bg, is_real, is_ai = _resolve_card_bg(
+            pkg.get("image") or hl, b, seg,
+            photo_urls=src_urls, story_image=None, sources=d.get("sources"),
+            custom_photo=None, extra_images=None, search_query=sq,
+        )
+        if not new_bg or not is_real:
+            deliver(chat_id, ack_id, "😕 ሄኖክ፣ ከበፊቱ የተለየ ትክክለኛ ፎቶ አላገኘሁም — እባክህ 📤 የራሴን ፎቶ ላስገባ በሚለው ፎቶውን ላክልኝ።")
+            return
+        badge = COFFEE_BADGE if seg == "coffee" else (BEGO_BADGE if seg == "bego" else ("ሰከላ ዳይ | Sekela Day" if seg == "day" else BRANDS[b]["badge"]))
+        new_card = compose_card(new_bg, hl, badge, ai=is_ai, brand=b, segment=seg)
+        final_img = new_card or new_bg
+        with state_lock:
+            if did in drafts:
+                drafts[did]["bg"] = new_bg
+                drafts[did]["image"] = final_img
+                drafts[did]["real"] = True
+                drafts[did]["is_ai"] = bool(is_ai)
+                drafts[did]["card"] = bool(new_card)
+        _save_drafts_disk()
+        drop_message(chat_id, ack_id)
+        sent = bot.send_photo(chat_id, _as_photo(final_img), caption=d["post"] if len(d["post"]) <= CAPTION_LIMIT else f"🔴 {hl}")
+        with state_lock:
+            if did in drafts:
+                drafts[did]["file_id"] = sent.photo[-1].file_id
+                drafts[did]["photo_msg"] = sent.message_id
+        bot.send_message(chat_id, "✅ አዲስ ፎቶ ፈልጌ ቀይሬዋለሁ ሄኖክ! ከተመቸህ ✅ አጽድቅና ፖስት አድርግን ንካ 👇",
+                         reply_markup=draft_keyboard(did, b, swap=not d.get("fixed") and seg not in ("coffee", "bego")))
+    except Exception as e:
+        log.error("auto_swap_draft_photo failed: %s", e)
+        deliver(chat_id, ack_id, f"ሄኖክ፣ ሌላ ፎቶ መፈለግ አልተቻለም 😅 ({short_reason(e)})")
+
+
+def recheck_draft_action(chat_id, did):
+    with state_lock:
+        d = drafts.get(did)
+    if not d:
+        bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ከማህደረ ትውስታ ተሰርዟል 🙏")
+        return
+    ack_id = send_progress(chat_id, "🔄 ሄኖክ፣ ጽሑፉንም ፖስተሩንም መልሼ እየፈተሽኩና እያስተካከልኩ ነው...")
+    try:
+        b, seg = d["brand"], d.get("segment")
+        pkg = dict(d.get("pkg") or {"headline": d.get("headline", ""), "lead": d.get("post", ""), "context": ""})
+        facts = d.get("facts") or d.get("post", "")
+        sources = d.get("sources") or []
+        unverified = d.get("unverified", False)
+        if seg != "bego":
+            try:
+                pkg = proofread_pkg(pkg)
+            except Exception:
+                pass
+            _src_label = resolve_source(pkg.get("source", ""), facts, sources, unverified)
+            _ok, _why, _qpkg = qa_verify_and_polish_pkg(pkg, facts, _src_label)
+            if _ok and _qpkg:
+                pkg = _qpkg
+            for _k in ("headline", "lead", "context"):
+                if pkg.get(_k):
+                    pkg[_k] = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(pkg[_k])))
+            if NEWS_AMHARIC_GUARD:
+                try:
+                    _gok, _gpkg, _ = amharic_gate_pkg(pkg, facts)
+                    if _gok and _gpkg:
+                        pkg = _gpkg
+                except Exception:
+                    pass
+        built = assemble_news_post(pkg, facts, sources, unverified and seg != "bego", b, segment=seg)
+        post, hl = built if built else (d["post"], d["headline"])
+        bg, is_real, is_ai = d.get("bg"), d.get("real", False), d.get("is_ai", False)
+        if not is_real:
+            src_urls = [u for _, u in sources if u]
+            sq = f"{hl} {facts[:120]}".strip()[:120]
+            nbg, nreal, nai = _resolve_card_bg(pkg.get("image") or hl, b, seg, photo_urls=src_urls,
+                                                story_image=None, sources=sources, search_query=sq)
+            if nbg and nreal:
+                bg, is_real, is_ai = nbg, nreal, nai
+        badge = COFFEE_BADGE if seg == "coffee" else (BEGO_BADGE if seg == "bego" else ("ሰከላ ዳይ | Sekela Day" if seg == "day" else BRANDS[b]["badge"]))
+        new_card = compose_card(bg, hl, badge, ai=is_ai, brand=b, segment=seg) if bg else None
+        final_img = new_card or bg or d.get("image")
+        with state_lock:
+            if did in drafts:
+                drafts[did].update({"pkg": pkg, "post": post, "headline": hl, "bg": bg, "real": is_real,
+                                    "is_ai": is_ai, "image": final_img, "card": bool(new_card)})
+        _save_drafts_disk()
+        drop_message(chat_id, ack_id)
+        file_id = d.get("file_id")
+        if final_img:
+            sent = bot.send_photo(chat_id, _as_photo(final_img), caption=post if len(post) <= CAPTION_LIMIT else f"🔴 {hl}")
+            file_id = sent.photo[-1].file_id
+            with state_lock:
+                if did in drafts:
+                    drafts[did]["file_id"] = file_id
+                    drafts[did]["photo_msg"] = sent.message_id
+        msg_note = "✅ ጽሑፉም ፖስተሩም መልሶ ተፈትሾ ተስተካክሏል ሄኖክ!"
+        if not is_real:
+            msg_note += "\n⚠️ ትክክለኛ ፎቶ ስላልተገኘ ከታች `🖼️ ፎቶ ቀይር` በመንካት ፎቶ መላክ ትችላለህ።"
+        if len(post) > CAPTION_LIMIT or not final_img:
+            msg_note += "\n━━━━━━━━━━━━\n" + post
+        bot.send_message(chat_id, msg_note, reply_markup=draft_keyboard(did, b, swap=not d.get("fixed") and seg not in ("coffee", "bego")))
+    except Exception as e:
+        log.error("recheck_draft_action failed: %s", e)
+        deliver(chat_id, ack_id, f"ሄኖክ፣ ረቂቁን መልሶ መፈተሽ አልተቻለም 😅 ({short_reason(e)})")
 
 
 def edit_published(chat_id, pid, new_text):
@@ -5216,11 +5353,13 @@ def pick_story(fresh, brand, desk=None, strict=False):
         learned = -wmap.get(topic, 1.0)
         eth_pri = 0 if _is_eth(st) else (2 if (brand == "media" and topic == "tech") else 1)  # Ethiopian < foreign < foreign tech
         has_img = 0 if story_has_real_photo(st) else 1
+        _age = float(st.get("age_h", 6) or 6)
+        age_bucket = 0 if _age <= 2.5 else (1 if _age <= 6.0 else 2)
         soc = 0 if (st.get("origin") == "social" and not _last_social) else 1
         if brand != "media":
-            return (eth_pri, has_img, soc, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
+            return (eth_pri, has_img, age_bucket, soc, 0 if topic == desk else 1, 1 if topic == last_topic else 0, learned, -st.get("importance", 0))
         tier = 0 if topic == desk else (1 if topic in PRIORITY_TOPICS else (2 if topic in ("other", "politics") else 3))
-        return (eth_pri, has_img, soc, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
+        return (eth_pri, has_img, age_bucket, soc, tier, 1 if outlet == "bbc" else 0, learned, -st.get("importance", 0))
 
     chosen = sorted(pool, key=rank)[0]
     outlet, topic = info(chosen)
@@ -5576,12 +5715,15 @@ def fix_common_amharic_errors(text):
 
 
 def filter_fresh_items(items, max_age_hours=6):
-    """Prefer ultra-fresh stories (<=max_age_hours) so yesterday's news is never recycled today."""
+    """Strictly prefer ultra-fresh stories (<=max_age_hours), falling back at most to <=10h so yesterday's news is never recycled."""
     if not items:
         return []
     fresh = [it for it in items if float(it.get("age_h", 12) or 12) <= max_age_hours]
-    if len(fresh) >= 2:
+    if fresh:
         return sorted(fresh, key=lambda x: float(x.get("age_h", 12) or 12))
+    warm = [it for it in items if float(it.get("age_h", 12) or 12) <= max(max_age_hours + 4, 10)]
+    if warm:
+        return sorted(warm, key=lambda x: float(x.get("age_h", 12) or 12))
     return sorted(items, key=lambda x: float(x.get("age_h", 12) or 12))
 
 
@@ -5726,8 +5868,9 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         if note:
             focus += " " + note
 
-        tg_items = fetch_tg_channel_items(brand, max_age_hours=24, per_channel=3)
-        feed_items = fetch_feed_items(brand, max_age_hours=24, per_feed=5)
+        _fetch_age = 10 if not manual else 16
+        tg_items = fetch_tg_channel_items(brand, max_age_hours=_fetch_age, per_channel=3)
+        feed_items = fetch_feed_items(brand, max_age_hours=_fetch_age, per_feed=5)
         trends = fetch_google_trends(max_age_hours=24) if brand == "media" else []
         besoccer_items = fetch_besoccer_items(max_items=8) if brand == "sport" else []
         gnews_items = fetch_google_news_rss(brand, max_age_hours=8, per_query=3)
@@ -5905,6 +6048,10 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         if not d:
             _last_ai_error["hunt"] = "ድራፍት አልተዘጋጀም (ጸሐፊ AI ወይም QA ማጣሪያ ውድቅ አደረገ)"
             return "failed"
+        if brand == "media" and not manual and NEWS_PHOTO_FIRST and segment not in ("coffee", "bego") and not d.get("real"):
+            log.info("auto media draft skipped (no real photo found, avoiding blank red poster): %s", d.get("headline", "")[:60])
+            _last_ai_error["hunt"] = "ትክክለኛ ፎቶ ስላልተገኘ ባዶ ፖስተር ታልፏል"
+            return "none"
         hdr = HUNT_HEADERS["coffee"] if segment == "coffee" else HUNT_HEADERS[brand]
         present_draft(OWNER_ID, "ሰበር ዜና", d, hdr, start)
         try:
@@ -6360,7 +6507,6 @@ def _wiki_photo_cascade(scorer, club):
         qs += [f"{scorer} footballer", f"{scorer} {club}"]
     if club:
         qs += [f"{club} football club", f"{club} stadium"]
-    qs.append("association football match")
     for q in qs:
         b = _wiki_real_photo(_fold_ascii(q))
         if b:
@@ -10351,9 +10497,37 @@ def on_callback(call):
                 if known:
                     awaiting_topic[uid] = f"swap_photo:{did}"
             if known:
-                bot.send_message(chat_id, "🖼️ እሺ ሄኖክ፣ የምትፈልገውን አዲስ ፎቶ ላክልኝ — ካርዱን በዚያው ፎቶ እቀይረዋለሁ (ለመሰረዝ /cancel)።")
+                _pkb = types.InlineKeyboardMarkup()
+                _pkb.add(
+                    types.InlineKeyboardButton("🔍 ቦቱ ሌላ ፎቶ ይፈልግ", callback_data=f"dpa:{did}"),
+                    types.InlineKeyboardButton("📤 የራሴን ፎቶ ላስገባ", callback_data=f"dpu:{did}"),
+                )
+                bot.send_message(chat_id, "🖼️ ፎቶውን እንዴት ልቀይረው ሄኖክ? 👇 (ወይም አሁኑኑ ፎቶ ላክልኝ — ለመሰረዝ /cancel)", reply_markup=_pkb)
             else:
                 bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ከማህደረ ትውስታ ተሰርዟል 🙏")
+
+        elif data.startswith("dpu:"):
+            did = data.split(":", 1)[1]
+            with state_lock:
+                known = did in drafts
+                if known:
+                    awaiting_topic[uid] = f"swap_photo:{did}"
+            if known:
+                bot.send_message(chat_id, "📤 እሺ ሄኖክ፣ የምትፈልገውን አዲስ ፎቶ ላክልኝ — ካርዱን በዚያው ፎቶ እቀይረዋለሁ (ለመሰረዝ /cancel)።")
+            else:
+                bot.send_message(chat_id, "ሄኖክ፣ ይህ ረቂቅ ከማህደረ ትውስታ ተሰርዟል 🙏")
+
+        elif data.startswith("dpa:"):
+            did = data.split(":", 1)[1]
+            with state_lock:
+                awaiting_topic.pop(uid, None)
+            auto_swap_draft_photo(chat_id, did)
+
+        elif data.startswith("dr:"):
+            did = data.split(":", 1)[1]
+            with state_lock:
+                awaiting_topic.pop(uid, None)
+            recheck_draft_action(chat_id, did)
 
         elif data.startswith("de:"):
             did = data.split(":", 1)[1]
