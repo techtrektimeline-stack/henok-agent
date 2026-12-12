@@ -249,14 +249,13 @@ def start_health_server(port=None):
 
 
 def start_keepalive():
-    if not RENDER_EXTERNAL_URL:
-        return
+    _ka_url = RENDER_EXTERNAL_URL or "https://henok-agent.onrender.com/"
 
     def _loop():
         while True:
-            time.sleep(600)
+            time.sleep(300)
             try:
-                requests.get(RENDER_EXTERNAL_URL, timeout=20)
+                requests.get(_ka_url, timeout=20)
             except Exception as e:
                 log.warning("keep-alive ping failed: %s", e)
 
@@ -2387,15 +2386,18 @@ def find_real_photo(urls, direct_image=None, max_pages=5, topic_hint=None, extra
                 log.info("photo skipped (other club on page): %s", short_reason(u, 80))
                 continue
             for rx in _META_IMG:
+                _tries = 0
                 for m in rx.finditer(html):
                     img = urljoin(r.url, html_lib.unescape(m.group(1)).strip())
                     if _BAD_IMG.search(img) or _LOGO_HINTS.search(img) or img in _used_photo_urls:
                         continue
+                    _tries += 1
                     b = download_photo(img, referer=r.url)
                     if b:
                         _mark_photo_used(img)
                         return b
-                    break
+                    if _tries >= 3:
+                        break
         except Exception as e:
             log.info("article page fetch failed: %s", short_reason(e, 80))
     return None
@@ -4202,6 +4204,70 @@ def edit_draft_action(chat_id, did, user_input):
     present_draft(chat_id, "", nd, "✏️ ረቂቁ ተስተካክሏል — እንደገና እየው")
 
 
+def _draft_english_query(d):
+    pkg = d.get("pkg") or {}
+    parts = []
+    img_desc = str(pkg.get("image") or "").strip()
+    if img_desc:
+        en_img = " ".join(re.findall(r"[A-Za-z][A-Za-z0-9'-]{2,}", img_desc))
+        if en_img:
+            parts.append(en_img)
+    blob = f"{d.get('facts', '')} {d.get('topic', '')} {d.get('headline', '')}"
+    stop = {"http", "https", "www", "com", "org", "net", "reported", "sekela", "media", "sport", "none", "news"}
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9'-]{2,}", blob) if w.lower() not in stop]
+    seen = set()
+    uniq = []
+    for w in words:
+        lw = w.lower()
+        if lw not in seen:
+            seen.add(lw)
+            uniq.append(w)
+    if uniq:
+        parts.append(" ".join(uniq[:8]))
+    return " ".join(parts).strip()[:110]
+
+
+def _find_fresh_photo_for_draft(d):
+    b, seg, hl = d["brand"], d.get("segment"), d.get("headline", "")
+    pkg = d.get("pkg") or {}
+    src_urls = [u for _, u in (d.get("sources") or []) if u]
+    en_q = _draft_english_query(d)
+    queries = [q for q in (en_q, hl) if q and len(q.strip()) >= 4]
+    # 1. Source article pages (skipping already-used og:image, checking other <img> tags)
+    if src_urls:
+        real = find_real_photo(src_urls, None, topic_hint=en_q or hl, story_text=f"{en_q} {hl}")
+        if real:
+            return real, True, False
+    # 2. Same-story news image search (English keywords first, then Amharic)
+    for q in queries:
+        try:
+            urls = _news_image_urls(q, want=2, exclude=list(d.get("raw_photos") or []))
+            for u in urls:
+                im = _photo_bytes(u)
+                if im:
+                    _mark_photo_used(u)
+                    return im, True, False
+        except Exception:
+            pass
+    # 3. Bing / Google News photo search with English query
+    if en_q:
+        try:
+            im = _news_photo_search(en_q)
+            if im:
+                return im, True, False
+        except Exception:
+            pass
+    # 4. Wikimedia Commons real photo
+    for q in queries:
+        try:
+            wb = _wiki_real_photo(q)
+            if wb:
+                return wb, True, False
+        except Exception:
+            pass
+    return None, False, False
+
+
 def auto_swap_draft_photo(chat_id, did):
     with state_lock:
         d = drafts.get(did)
@@ -4211,19 +4277,19 @@ def auto_swap_draft_photo(chat_id, did):
     ack_id = send_progress(chat_id, "🔍 ሄኖክ፣ ለዚህ ዜና ሌላ ትክክለኛ ፎቶ እየፈለግኩ ነው...")
     try:
         b, seg, hl = d["brand"], d.get("segment"), d["headline"]
-        pkg = d.get("pkg") or {}
-        exclude = list(d.get("raw_photos") or [])
-        for _u in exclude:
+        for _u in list(d.get("raw_photos") or []):
             _mark_photo_used(_u)
-        src_urls = [u for _, u in (d.get("sources") or []) if u]
-        sq = f"{hl} {d.get('facts', '')[:120]}".strip()[:120]
-        new_bg, is_real, is_ai = _resolve_card_bg(
-            pkg.get("image") or hl, b, seg,
-            photo_urls=src_urls, story_image=None, sources=d.get("sources"),
-            custom_photo=None, extra_images=None, search_query=sq,
-        )
+        new_bg, is_real, is_ai = _find_fresh_photo_for_draft(d)
         if not new_bg or not is_real:
-            deliver(chat_id, ack_id, "😕 ሄኖክ፣ ከበፊቱ የተለየ ትክክለኛ ፎቶ አላገኘሁም — እባክህ 📤 የራሴን ፎቶ ላስገባ በሚለው ፎቶውን ላክልኝ።")
+            drop_message(chat_id, ack_id)
+            _pkb = types.InlineKeyboardMarkup()
+            _pkb.add(
+                types.InlineKeyboardButton("📤 የራሴን ፎቶ ላስገባ", callback_data=f"dpu:{did}"),
+                types.InlineKeyboardButton("✏️ ጽሑፍ አስተካክል", callback_data=f"de:{did}"),
+            )
+            with state_lock:
+                awaiting_topic[OWNER_ID] = f"swap_photo:{did}"
+            bot.send_message(chat_id, "😕 ሄኖክ፣ ከበፊቱ የተለየ ትክክለኛ ፎቶ ከዜና ድረ-ገጾች ማግኘት አልቻልኩም — ፎቶ ካለህ አሁኑኑ ላክልኝ ወይም ከታች ያለውን ምረጥ 👇", reply_markup=_pkb)
             return
         badge = COFFEE_BADGE if seg == "coffee" else (BEGO_BADGE if seg == "bego" else ("ሰከላ ዳይ | Sekela Day" if seg == "day" else BRANDS[b]["badge"]))
         new_card = compose_card(new_bg, hl, badge, ai=is_ai, brand=b, segment=seg)
@@ -4242,7 +4308,7 @@ def auto_swap_draft_photo(chat_id, did):
             if did in drafts:
                 drafts[did]["file_id"] = sent.photo[-1].file_id
                 drafts[did]["photo_msg"] = sent.message_id
-        bot.send_message(chat_id, "✅ አዲስ ፎቶ ፈልጌ ቀይሬዋለሁ ሄኖክ! ከተመቸህ ✅ አጽድቅና ፖስት አድርግን ንካ 👇",
+        bot.send_message(chat_id, "✅ አዲስ እውነተኛ ፎቶ ፈልጌ ቀይሬዋለሁ ሄኖክ! ከተመቸህ ✅ አጽድቅና ፖስት አድርግን ንካ 👇",
                          reply_markup=draft_keyboard(did, b, swap=not d.get("fixed") and seg not in ("coffee", "bego")))
     except Exception as e:
         log.error("auto_swap_draft_photo failed: %s", e)
@@ -4262,33 +4328,40 @@ def recheck_draft_action(chat_id, did):
         facts = d.get("facts") or d.get("post", "")
         sources = d.get("sources") or []
         unverified = d.get("unverified", False)
+        src_name = resolve_source(pkg.get("source", ""), facts, sources, unverified)
+        text_improved = False
         if seg != "bego":
             try:
-                pkg = proofread_pkg(pkg)
-            except Exception:
-                pass
-            _src_label = resolve_source(pkg.get("source", ""), facts, sources, unverified)
-            _ok, _why, _qpkg = qa_verify_and_polish_pkg(pkg, facts, _src_label)
-            if _ok and _qpkg:
-                pkg = _qpkg
-            for _k in ("headline", "lead", "context"):
-                if pkg.get(_k):
-                    pkg[_k] = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(pkg[_k])))
-            if NEWS_AMHARIC_GUARD:
+                rev = revise_draft_from_edit(
+                    {"headline": d.get("headline", ""), "body": d.get("post", ""), "source_name": src_name},
+                    "የአማርኛ ሰዋስውን፣ ቃላትን እና ፍሰቱን እንደገና አርም፤ ርዕሱን አጭርና ሳቢ አድርግ፤ ሁሉንም እውነታዎችና ምንጩን ጠብቅ።",
+                    is_direct_replace=False, llm_call=_pipe_llm_call,
+                )
+                if rev and rev.get("body") and rev.get("headline"):
+                    post, hl = rev["body"], rev["headline"]
+                    pkg["headline"] = hl
+                    text_improved = True
+            except Exception as _re:
+                log.info("recheck revise skipped: %s", short_reason(_re, 80))
+            if not text_improved:
                 try:
-                    _gok, _gpkg, _ = amharic_gate_pkg(pkg, facts)
-                    if _gok and _gpkg:
-                        pkg = _gpkg
+                    pkg = proofread_pkg(pkg)
                 except Exception:
                     pass
-        built = assemble_news_post(pkg, facts, sources, unverified and seg != "bego", b, segment=seg)
-        post, hl = built if built else (d["post"], d["headline"])
+                _ok, _why, _qpkg = qa_verify_and_polish_pkg(pkg, facts, src_name)
+                if _ok and _qpkg:
+                    pkg = _qpkg
+                    text_improved = True
+                for _k in ("headline", "lead", "context"):
+                    if pkg.get(_k):
+                        pkg[_k] = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(pkg[_k])))
+                built = assemble_news_post(pkg, facts, sources, unverified, b, segment=seg)
+                post, hl = built if built else (d["post"], d["headline"])
+        else:
+            post, hl = d["post"], d["headline"]
         bg, is_real, is_ai = d.get("bg"), d.get("real", False), d.get("is_ai", False)
         if not is_real:
-            src_urls = [u for _, u in sources if u]
-            sq = f"{hl} {facts[:120]}".strip()[:120]
-            nbg, nreal, nai = _resolve_card_bg(pkg.get("image") or hl, b, seg, photo_urls=src_urls,
-                                                story_image=None, sources=sources, search_query=sq)
+            nbg, nreal, nai = _find_fresh_photo_for_draft(d)
             if nbg and nreal:
                 bg, is_real, is_ai = nbg, nreal, nai
         badge = COFFEE_BADGE if seg == "coffee" else (BEGO_BADGE if seg == "bego" else ("ሰከላ ዳይ | Sekela Day" if seg == "day" else BRANDS[b]["badge"]))
@@ -4300,17 +4373,15 @@ def recheck_draft_action(chat_id, did):
                                     "is_ai": is_ai, "image": final_img, "card": bool(new_card)})
         _save_drafts_disk()
         drop_message(chat_id, ack_id)
-        file_id = d.get("file_id")
         if final_img:
             sent = bot.send_photo(chat_id, _as_photo(final_img), caption=post if len(post) <= CAPTION_LIMIT else f"🔴 {hl}")
-            file_id = sent.photo[-1].file_id
             with state_lock:
                 if did in drafts:
-                    drafts[did]["file_id"] = file_id
+                    drafts[did]["file_id"] = sent.photo[-1].file_id
                     drafts[did]["photo_msg"] = sent.message_id
-        msg_note = "✅ ጽሑፉም ፖስተሩም መልሶ ተፈትሾ ተስተካክሏል ሄኖክ!"
+        msg_note = "✅ ጽሑፉም ፖስተሩም መልሶ ተፈትሿል ሄኖክ!" if text_improved else "🔄 ረቂቁ መልሶ ተፈትሿል ሄኖክ (አማርኛው አልተቀየረም — ካስፈለገ `✏️ ጽሑፍ አስተካክል` ንካ)።"
         if not is_real:
-            msg_note += "\n⚠️ ትክክለኛ ፎቶ ስላልተገኘ ከታች `🖼️ ፎቶ ቀይር` በመንካት ፎቶ መላክ ትችላለህ።"
+            msg_note += "\n⚠️ ትክክለኛ ፎቶ ስላልተገኘ `🖼️ ፎቶ ቀይር` በመንካት ፎቶ መላክ ትችላለህ።"
         if len(post) > CAPTION_LIMIT or not final_img:
             msg_note += "\n━━━━━━━━━━━━\n" + post
         bot.send_message(chat_id, msg_note, reply_markup=draft_keyboard(did, b, swap=not d.get("fixed") and seg not in ("coffee", "bego")))
@@ -5969,11 +6040,18 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         if not fresh:
             none_streak[brand] += 1
             return "none"
-        if brand == "media" and not manual and NEWS_PHOTO_FIRST:
-            # Automatic Media scans: if any unseen Ethiopian story has a real photo, skip photo-less / foreign candidates.
-            _eth_photo = [s for s in fresh if story_is_ethiopian(s) and story_has_real_photo(s)]
-            if _eth_photo:
-                fresh = _eth_photo
+        if not manual and NEWS_PHOTO_FIRST:
+            if brand == "media":
+                _eth_photo = [s for s in fresh if story_is_ethiopian(s) and story_has_real_photo(s)]
+                _any_photo = [s for s in fresh if story_has_real_photo(s)]
+                if _eth_photo:
+                    fresh = _eth_photo
+                elif _any_photo:
+                    fresh = _any_photo
+            else:
+                _sp_photo = [s for s in fresh if story_has_real_photo(s)]
+                if _sp_photo:
+                    fresh = _sp_photo
 
         use_strict = (force_strict if force_strict is not None
                       else not (manual or daily["count"] == 0 or none_streak[brand] >= 1))
@@ -5987,9 +6065,9 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         if brand == "media":
             _ctype = classify_story_type(story, brand)
             segment = _ctype if _ctype in ("coffee", "bego") else None
-        mark_seen(f"{story['title']} {story['summary']}")
         start = time.time()
-        # Multi-Source Sibling Merger: merge matching stories from other outlets & mark them seen so duplicates never repeat
+        # Multi-Source Sibling Merger: merge matching stories from other outlets (mark seen ONLY after draft succeeds)
+        _sibs_to_mark = [f"{story['title']} {story['summary']}"]
         s_keys_main = story_keys(f"{story['title']} {story['summary']}")
         merged_notes = [story.get("summary") or story.get("title") or ""]
         merged_outlets = [story.get("outlets") or ""]
@@ -5998,7 +6076,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                 continue
             sib_txt = f"{sib.get('title', '')} {sib.get('summary', '')}"
             if len(s_keys_main & story_keys(sib_txt)) >= 2:
-                mark_seen(sib_txt)
+                _sibs_to_mark.append(sib_txt)
                 if sib.get("summary") and sib["summary"] not in merged_notes:
                     merged_notes.append(sib["summary"][:600])
                 if sib.get("outlets") and sib["outlets"] not in merged_outlets:
@@ -6048,10 +6126,12 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         if not d:
             _last_ai_error["hunt"] = "ድራፍት አልተዘጋጀም (ጸሐፊ AI ወይም QA ማጣሪያ ውድቅ አደረገ)"
             return "failed"
-        if brand == "media" and not manual and NEWS_PHOTO_FIRST and segment not in ("coffee", "bego") and not d.get("real"):
-            log.info("auto media draft skipped (no real photo found, avoiding blank red poster): %s", d.get("headline", "")[:60])
+        if not manual and NEWS_PHOTO_FIRST and segment not in ("coffee", "bego") and not d.get("real"):
+            log.info("auto %s draft skipped (no real photo found, avoiding blank poster): %s", brand, d.get("headline", "")[:60])
             _last_ai_error["hunt"] = "ትክክለኛ ፎቶ ስላልተገኘ ባዶ ፖስተር ታልፏል"
             return "none"
+        for _st_m in _sibs_to_mark:
+            mark_seen(_st_m)
         hdr = HUNT_HEADERS["coffee"] if segment == "coffee" else HUNT_HEADERS[brand]
         present_draft(OWNER_ID, "ሰበር ዜና", d, hdr, start)
         try:
@@ -6105,7 +6185,7 @@ def _hunt_health(brand, status):
 _hunt_pause_until = {"media": 0.0, "sport": 0.0}
 
 
-def _pending_drafts(brand, max_age_h=8):
+def _pending_drafts(brand, max_age_h=4):
     """Drafts waiting for Henok's approval (not yet posted anywhere)."""
     now = time.time()
     try:
