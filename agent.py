@@ -2523,7 +2523,7 @@ def _cover_crop_resize(img, width, height):
         img = img.crop((left, 0, left + new_w, h))
     elif src_r < target:
         new_h = int(w / target)
-        top = max(0, (h - new_h) // 4)
+        top = max(0, (h - new_h) // 8)
         img = img.crop((0, top, w, top + new_h))
     return img.resize((width, height), Image.LANCZOS)
 
@@ -6290,6 +6290,11 @@ TEAM_AM = {
     "besiktas": "በሺክታሽ", "brugge": "ክለብ ብሩክ", "shakhtar": "ሻክታር", "salzburg": "ሳልዝበርግ", "copenhagen": "ኮፐንሃገን",
     "olympiacos": "ኦሊምፒያኮስ", "slavia prague": "ስላቪያ ፕራግ", "qarabag": "ቃራባግ", "bodo glimt": "ቦዶ ግሊምት", "pafos": "ፓፎስ",
     "union saint gilloise": "ዩኒየን ሴንት ዥሎዝ", "kairat": "ካይራት", "young boys": "ያንግ ቦይስ",
+    "leeds": "ሊድስ ዩናይትድ", "leeds united": "ሊድስ ዩናይትድ", "burnley": "በርንሌይ", "sunderland": "ሰንደርላንድ",
+    "sheffield united": "ሼፊልድ ዩናይትድ", "luton": "ሉተን ታውን", "man city": "ማንቸስተር ሲቲ", "man utd": "ማንቸስተር ዩናይትድ",
+    "nottm forest": "ኖቲንግሃም ፎረስት", "como": "ኮሞ", "parma": "ፓርማ", "cagliari": "ካግሊያሪ", "lecce": "ሌቼ",
+    "udinese": "ኡዲኔዜ", "torino": "ቶሪኖ", "genoa": "ጄኖዋ", "verona": "ቬሮና", "sassuolo": "ሳሱኦሎ",
+    "espanyol": "ኤስፓኞል", "alaves": "አላቬስ", "elche": "ኤልቼ", "levante": "ሌቫንቴ", "oviedo": "ኦቪዬዶ",
 }
 _TEAM_QUALIFIERS = {"women", "ladies", "u17", "u18", "u19", "u20", "u21", "u23", "ii", "b", "reserves", "youth"}
 _TEAM_NOISE = {"fc", "cf", "afc", "sc", "ac", "club", "de", "the", "calcio", "futbol", "football", "deportivo", "cd", "ud", "rc", "ssc", "as", "us"}
@@ -6332,6 +6337,16 @@ def team_am(name):
                 return name
             return v
     return name
+
+
+def match_teams_am(home, away):
+    """Keep both team names in the same script: both Amharic if both translate, otherwise both English."""
+    ha, aa = team_am(home), team_am(away)
+    h_eth = bool(re.search(r"[\u1200-\u137F]", ha or ""))
+    a_eth = bool(re.search(r"[\u1200-\u137F]", aa or ""))
+    if h_eth and a_eth:
+        return ha, aa
+    return home, away
 
 
 def fmt_eat(dt_utc):
@@ -6594,8 +6609,23 @@ def _wiki_photo_cascade(scorer, club):
     return None
 
 
+_used_match_photo_hashes = []
+
+
+def _match_photo_fresh(b):
+    if not b:
+        return False
+    h = hashlib.md5(b).hexdigest()
+    if h in _used_match_photo_hashes:
+        return False
+    _used_match_photo_hashes.append(h)
+    if len(_used_match_photo_hashes) > 60:
+        del _used_match_photo_hashes[:-60]
+    return True
+
+
 def find_match_photo(m, scorer="", scorer_club=""):
-    """ALWAYS a REAL photograph (never AI): ESPN match photo -> news photo of scorer/teams -> ESPN venue -> Wikimedia."""
+    """ALWAYS a REAL photograph (never AI) and never the same photo hash across different matches."""
     if not m:
         return None
     key = f"{m.get('id')}|{scorer}|{m.get('hs')}-{m.get('as')}"
@@ -6603,12 +6633,14 @@ def find_match_photo(m, scorer="", scorer_club=""):
     if hit and time.time() - hit[0] < 2 * 3600:
         return hit[1]
     club = scorer_club or ""
-    query = f"{scorer} {club}".strip() if scorer else f"{m.get('home', '')} {m.get('away', '')}".strip()
+    query = f"{scorer} {club}".strip() if scorer else f"{m.get('home', '')} {m.get('away', '')} match".strip()
     query = _fold_ascii(query)
-    ex = ThreadPoolExecutor(max_workers=3)
+    match_q = _fold_ascii(f"{m.get('home', '')} {m.get('away', '')} match".strip())
+    ex = ThreadPoolExecutor(max_workers=4)
     try:
         f_espn = ex.submit(_espn_summary_photos, m) if (m.get("id") and m.get("league")) else None
         f_news = ex.submit(_news_photo_search, query) if query else None
+        f_news2 = ex.submit(_news_photo_search, match_q) if (match_q and match_q != query) else None
         f_wiki = ex.submit(_wiki_photo_cascade, scorer, club or m.get("home", ""))
 
         def _res(f, t=16):
@@ -6617,7 +6649,10 @@ def find_match_photo(m, scorer="", scorer_club=""):
             except Exception:
                 return None
         espn_pair = _res(f_espn) or (None, None)
-        photo = espn_pair[0] or _res(f_news, 14) or espn_pair[1] or _res(f_wiki, 14)
+        cands = [espn_pair[0], _res(f_news, 14), _res(f_news2, 14), espn_pair[1], _res(f_wiki, 14)]
+        photo = next((c for c in cands if _match_photo_fresh(c)), None)
+        if not photo:
+            photo = next((c for c in cands if c), None)
     finally:
         ex.shutdown(wait=False)
     if photo:
@@ -6753,7 +6788,7 @@ def _smart_cover(img, tw, th):
         win = max(1, int(round(ch / float(k))))
         best, best_y = -1.0, 0
         for y0 in range(0, max(1, gh - win + 1)):
-            s = sum(row[y0:y0 + win]) * (1.0 - 0.25 * (y0 / float(max(1, gh - win))))
+            s = sum(row[y0:y0 + win]) * (1.0 - 0.45 * (y0 / float(max(1, gh - win))))
             if s > best:
                 best, best_y = s, y0
         top = max(0, min(sh - ch, best_y * k))
@@ -6923,7 +6958,7 @@ def compose_score_card(title, m, line1="", line2="", bg_bytes=None):
         _draw_bold_shadow(d, sx + wh + gap + dash_w + gap, base, as_, f_sc_e, f_sc_l, (255, 255, 255, 255))
 
         col_w = 400
-        names = (team_am(m.get("home", "")), team_am(m.get("away", "")))
+        names = match_teams_am(m.get("home", ""), m.get("away", ""))
         for fs in range(42, 26, -2):
             fe_t, fl_t = f_e(fs), _latin_font(fs)
             wr = [_wrap(n, fe_t, fl_t, col_w) for n in names]
@@ -6994,12 +7029,54 @@ def push_sport_alert(kind, m, headline, body, card_title=None, line1="", line2="
         log.warning("sport alert %s failed: %s", kind, short_reason(e, 120))
 
 
-SPORT_CARD_KINDS = {k.strip() for k in os.environ.get("SPORT_CARD_KINDS", "ft").split(",") if k.strip()}
+SPORT_CARD_KINDS = {k.strip() for k in os.environ.get("SPORT_CARD_KINDS", "ft,goal").split(",") if k.strip()}
+SPORT_AUTO_POST = os.environ.get("SPORT_AUTO_POST", "1").strip() != "0"
+
+
+def _auto_publish_sport(d, label):
+    pid = uuid.uuid4().hex[:10]
+    tg_ok, fb_ok = False, False
+    tg_err, fb_err = "", ""
+    try:
+        mid = publish_telegram(d)
+        tg_ok = True
+    except Exception as e:
+        mid = None
+        tg_err = short_reason(e, 80)
+    fb_pid = None
+    if fb_enabled("sport"):
+        try:
+            fb_pid = fb_publish(d["post"], image_bytes=d.get("image"), brand="sport")
+            fb_ok = True
+        except Exception as e:
+            fb_err = short_reason(e, 80)
+    with state_lock:
+        published[pid] = {
+            "brand": "sport", "post": d["post"], "headline": d["headline"],
+            "file_id": None, "msg_id": mid, "fb_post_id": fb_pid,
+            "has_photo": bool(d.get("image")), "ts": time.time(),
+        }
+    prune(published, 60)
+    status = []
+    if tg_ok:
+        status.append(f"Telegram ({BRANDS['sport']['tg']})")
+    elif tg_err:
+        status.append(f"TG አልተሳካም: {tg_err}")
+    if fb_ok:
+        status.append("Facebook (Sekela Sport)")
+    elif fb_err:
+        status.append(f"FB አልተሳካም: {fb_err}")
+    try:
+        bot.send_message(OWNER_ID, f"⚡ {label} በራሱ ተለጥፏል → {' + '.join(status)}\n\n🔴 {d['headline']}",
+                         reply_markup=published_keyboard(pid))
+    except Exception:
+        pass
+    return tg_ok or fb_ok
 
 
 def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", line2="", tags_extra=""):
     if kind not in SPORT_CARD_KINDS:
-        card_title = None  # goals / half-time: fast text-only post; only the final result gets a poster
+        card_title = None
     if in_quiet_hours() and kind in ("goal", "pre", "ht"):
         return
     today = addis_now().strftime("%Y-%m-%d")
@@ -7017,10 +7094,13 @@ def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", l
          "brand": "sport", "pkg": {}, "facts": "", "bg": bg, "real": bool(bg), "unverified": False, "fixed": True,
          "text_only": card is None, "topic": {"goal": "live_goal", "pre": "prematch", "ht": "halftime", "ft": "fulltime",
                                              "md": "matchday"}.get(kind, kind)}
-    header = {"goal": "⚽🔥 ጎል! ለሰከላ ስፖርት ፖስት እናድርገው?", "pre": "⏰ የቅድመ-ጨዋታ ማሳሰቢያ ዝግጁ ነው",
-              "ht": "⏸ የእረፍት ውጤት ዝግጁ ነው", "ft": "🏁 የጨዋታ ፍጻሜ ውጤት ዝግጁ ነው",
-              "md": "📅 የጨዋታ ፕሮግራም ዝግጁ ነው"}.get(kind, "⚽ ሄኖክ፣ አዲስ የስፖርት ረቂቅ ዝግጁ ነው")
-    present_draft(OWNER_ID, "", d, header)
+    header = {"goal": "⚽🔥 ጎል!", "pre": "⏰ የቅድመ-ጨዋታ ማሳሰቢያ",
+              "ht": "⏸ የእረፍት ውጤት", "ft": "🏁 የጨዋታ ፍጻሜ ውጤት",
+              "md": "📅 የጨዋታ ፕሮግራም"}.get(kind, "⚽ ሰከላ ስፖርት")
+    if SPORT_AUTO_POST and kind in ("pre", "goal", "ht", "ft"):
+        _auto_publish_sport(d, header)
+    else:
+        present_draft(OWNER_ID, "", d, header + " ዝግጁ ነው")
     _sport_daily["count"] += 1
 
 
@@ -7070,9 +7150,9 @@ def _safe_int(val, default=0):
         return default
 
 
-def espn_standings(league="eng.1", top=10):
+def espn_standings(league="eng.1", top=20):
     try:
-        r = _espn_get(f"/apis/v2/sports/soccer/{league}/standings", timeout=(5, 15))
+        r = _espn_get(f"/apis/v2/sports/soccer/{league}/standings", params={"_t": int(time.time() // 60)}, timeout=(5, 15))
         if r is not None and r.status_code == 200:
             js = r.json()
             groups = js.get("children") or [js]
@@ -7093,23 +7173,28 @@ def espn_standings(league="eng.1", top=10):
                             "pts": _safe_int(stats.get("points"), 0),
                         })
             if rows:
-                rows.sort(key=lambda x: (x["rank"], -x["pts"], -x["gd"]))
+                rows.sort(key=lambda x: (-x["pts"], -x["gd"], x["rank"]))
+                for idx, rw in enumerate(rows, 1):
+                    rw["rank"] = idx
                 return rows[:top]
     except Exception as e:
         log.info("ESPN standings %s failed: %s", league, short_reason(e, 80))
     return []
 
 
-def format_standings_post(league="eng.1", top=10):
+def format_standings_post(league="eng.1", top=20):
     rows = espn_standings(league, top=top)
     if not rows:
         return None
     lg_am = LEAGUE_AM.get(league, ESPN_LEAGUES.get(league, league))
     lg_tag = LEAGUE_TAGS.get(league, "#Football")
-    lines = [f"📊 የ{lg_am} የደረጃ ሰንጠረዥ (Top {len(rows)})", ""]
+    all_am = all(re.search(r"[\u1200-\u137F]", team_am(r["team"]) or "") for r in rows)
+    hdr_lbl = "ሙሉ የደረጃ ሰንጠረዥ" if len(rows) >= 16 else f"Top {len(rows)}"
+    lines = [f"📊 የ{lg_am} የደረጃ ሰንጠረዥ ({hdr_lbl})", ""]
     for i, r in enumerate(rows, 1):
         gd = f"+{r['gd']}" if r['gd'] > 0 else str(r['gd'])
-        lines.append(f"{i}. {team_am(r['team'])} — {r['pts']} ነጥብ ({r['gp']} ጨዋታ | GD {gd})")
+        tname = team_am(r['team']) if all_am else r['team']
+        lines.append(f"{i}. {tname} — {r['pts']} ነጥብ ({r['gp']} ጨዋታ | GD {gd})")
     lines += ["", "📌 ምንጭ፡ ESPN / Sekela Sport", brand_footer("sport"), f"{lg_tag} #SekelaSport #ሰከላስፖርት"]
     return "\n".join(lines), f"የ{lg_am} የደረጃ ሰንጠረዥ"
 
@@ -7161,7 +7246,9 @@ def compose_standings_card(league, rows):
             fs -= 4
         _draw_bold_shadow(d, margin, 196, lg_name, f_e(fs), _latin_font(fs), (255, 255, 255, 255))
         eat = addis_now()
-        sub = f"{WEEKDAY_AM[eat.weekday()]} {eat.strftime('%d %b')} · Top {len(rows)}"
+        show_rows = rows[:20]
+        sub_lbl = "ሙሉ ሰንጠረዥ" if len(show_rows) >= 16 else f"Top {len(show_rows)}"
+        sub = f"{WEEKDAY_AM[eat.weekday()]} {eat.strftime('%d %b')} · {sub_lbl}"
         _draw_mixed(d, margin, 246, sub, f_e(28), _latin_font(26), (170, 178, 190, 255))
 
         # column headers
@@ -7173,34 +7260,45 @@ def compose_standings_card(league, rows):
         d.line([(margin, 312), (W - margin, 312)], fill=(62, 66, 72, 255), width=2)
 
         with ThreadPoolExecutor(max_workers=6) as ex:
-            crests = list(ex.map(lambda r: _fetch_crest(r.get("logo")), rows[:10]))
-        y0, row_h = 322, 90
-        for i, r in enumerate(rows[:10]):
+            crests = list(ex.map(lambda r: _fetch_crest(r.get("logo")), show_rows))
+        n_r = len(show_rows)
+        compact = n_r > 10
+        y0 = 318
+        row_h = 90 if not compact else max(42, min(84, (H - 74 - y0) // max(1, n_r)))
+        all_am = all(re.search(r"[\u1200-\u137F]", team_am(r["team"]) or "") for r in show_rows)
+        rad_b = 15 if not compact else 11
+        badge_r = 22 if not compact else 15
+        cr_sz = 56 if not compact else 32
+        f_n = _latin_font(28 if not compact else 20)
+        f_s = _latin_font(30 if not compact else 22)
+        f_pt = _latin_font(46 if not compact else 28)
+        for i, r in enumerate(show_rows):
             y = y0 + i * row_h
             if i % 2 == 0:
-                d.rounded_rectangle([margin - 14, y, W - margin + 14, y + row_h - 8], radius=16, fill=(30, 32, 36, 255))
-            cy_ = y + (row_h - 8) // 2
+                d.rounded_rectangle([margin - 14, y, W - margin + 14, y + row_h - 4], radius=16 if not compact else 10, fill=(30, 32, 36, 255))
+            cy_ = y + (row_h - 4) // 2
             top4 = i < 4 and league in _STANDINGS_IMG_LEAGUES
-            d.ellipse([margin + 2, cy_ - 22, margin + 46, cy_ + 22], fill=(ACCENT + (255,)) if top4 else (58, 63, 70, 255))
+            d.ellipse([margin + 2, cy_ - badge_r, margin + 2 + badge_r * 2, cy_ + badge_r], fill=(ACCENT + (255,)) if top4 else (58, 63, 70, 255))
             num = str(r.get("rank", i + 1))
-            f_n = _latin_font(28)
-            d.text((margin + 24, cy_ + 10), num, font=f_n, fill=(255, 255, 255, 255), anchor="ms")
+            d.text((margin + 2 + badge_r, cy_ + (10 if not compact else 7)), num, font=f_n, fill=(255, 255, 255, 255), anchor="ms")
             cr = crests[i]
             if cr:
                 c = cr.copy()
-                c.thumbnail((56, 56), Image.LANCZOS)
-                canvas.paste(c, (margin + 70 + (56 - c.size[0]) // 2, cy_ - c.size[1] // 2), c)
-            name = team_am(r["team"])
-            nfs = 36
-            while nfs > 22 and _measure(name, f_e(nfs), _latin_font(nfs)) > 380:
+                c.thumbnail((cr_sz, cr_sz), Image.LANCZOS)
+                cr_x = margin + (70 if not compact else 48)
+                canvas.paste(c, (cr_x + (cr_sz - c.size[0]) // 2, cy_ - c.size[1] // 2), c)
+            name = team_am(r["team"]) if all_am else r["team"]
+            nfs = 36 if not compact else 24
+            name_x = margin + (146 if not compact else 96)
+            max_nw = (c_gp - 40) - name_x
+            while nfs > 18 and _measure(name, f_e(nfs), _latin_font(nfs)) > max_nw:
                 nfs -= 2
-            _draw_mixed(d, margin + 146, cy_ + 12, name, f_e(nfs), _latin_font(nfs), (255, 255, 255, 255))
-            f_s = _latin_font(30)
-            d.text((c_gp, cy_ + 11), str(r.get("gp", 0)), font=f_s, fill=(200, 206, 214, 255), anchor="ms")
+            _draw_mixed(d, name_x, cy_ + (12 if not compact else 8), name, f_e(nfs), _latin_font(nfs), (255, 255, 255, 255))
+            d.text((c_gp, cy_ + (11 if not compact else 8)), str(r.get("gp", 0)), font=f_s, fill=(200, 206, 214, 255), anchor="ms")
             gd = int(r.get("gd", 0))
-            d.text((c_gd, cy_ + 11), f"+{gd}" if gd > 0 else str(gd), font=f_s,
+            d.text((c_gd, cy_ + (11 if not compact else 8)), f"+{gd}" if gd > 0 else str(gd), font=f_s,
                    fill=(70, 200, 130, 255) if gd > 0 else ((235, 90, 90, 255) if gd < 0 else (200, 206, 214, 255)), anchor="ms")
-            d.text((c_pt, cy_ + 15), str(r.get("pts", 0)), font=_latin_font(46), fill=(255, 255, 255, 255), anchor="rs")
+            d.text((c_pt, cy_ + (15 if not compact else 10)), str(r.get("pts", 0)), font=f_pt, fill=(255, 255, 255, 255), anchor="rs")
 
         handle = BRANDS["sport"].get("tg_handle", "@SekelaSportET")
         f_foot_lat, f_foot_eth = _latin_font(22), f_e(24)
@@ -7220,31 +7318,42 @@ def compose_standings_card(league, rows):
 
 
 _standings_sent = set()
+_standings_ready_at = {}
 
 
 def _maybe_push_standings(lg, matches):
-    """After ALL of today's matches in a league are finished, offer the updated points table once per day."""
+    """After ALL of today's matches in a league are finished (+5m for ESPN points sync), post the full updated points table."""
     day = addis_now().strftime("%Y-%m-%d")
     if (lg, day) in _standings_sent or not matches:
         return
     if not all(x["state"] == "post" for x in matches) or not any(notable_match(x) for x in matches):
         return
-    res = format_standings_post(lg, top=10)
+    key = (lg, day)
+    if key not in _standings_ready_at:
+        _standings_ready_at[key] = time.time() + 300  # wait 5 min for ESPN standings points to finish updating
+        return
+    if time.time() < _standings_ready_at[key]:
+        return
+    top_n = 16 if lg == "uefa.champions" else 20
+    res = format_standings_post(lg, top=top_n)
     if not res:
         return
-    _standings_sent.add((lg, day))
+    _standings_sent.add(key)
     post, headline = res
     card = None
     if _standings_img_day["date"] != day:
         _standings_img_day.update(date=day, count=0)
-    if lg in _STANDINGS_IMG_LEAGUES and _standings_img_day["count"] < int(os.environ.get("SPORT_STANDINGS_CARD_PER_DAY", "2")):
-        card = compose_standings_card(lg, espn_standings(lg, top=10))
+    if lg in _STANDINGS_IMG_LEAGUES and _standings_img_day["count"] < int(os.environ.get("SPORT_STANDINGS_CARD_PER_DAY", "3")):
+        card = compose_standings_card(lg, espn_standings(lg, top=top_n))
         if card:
             _standings_img_day["count"] += 1
     d = {"post": post, "headline": headline, "image": card, "card": bool(card), "sources": [("ESPN", "https://www.espn.com/soccer/")],
          "brand": "sport", "pkg": {}, "facts": "", "bg": None, "real": False, "unverified": False, "fixed": True,
          "text_only": card is None, "topic": "standings"}
-    present_draft(OWNER_ID, "", d, f"📊 የ{LEAGUE_AM.get(lg, lg)} አዲስ የደረጃ ሰንጠረዥ ዝግጁ ነው")
+    if SPORT_AUTO_POST:
+        _auto_publish_sport(d, f"📊 የ{LEAGUE_AM.get(lg, lg)} የደረጃ ሰንጠረዥ")
+    else:
+        present_draft(OWNER_ID, "", d, f"📊 የ{LEAGUE_AM.get(lg, lg)} አዲስ የደረጃ ሰንጠረዥ ዝግጁ ነው")
 
 
 def sport_engine_tick():
@@ -7273,35 +7382,36 @@ def sport_engine_tick():
                 st.update(hs=m["hs"], **{"as": m["as"]}, goals=len(m["goals"]))
                 continue
             mins_to_ko = (m["kickoff"] - now).total_seconds() / 60
+            _h_nm, _a_nm = match_teams_am(m["home"], m["away"])
             if m["state"] == "pre" and not st["pre"] and 18 <= mins_to_ko <= 40:
                 st["pre"] = True
-                body = (f"⏰ በ30 ደቂቃ ውስጥ ይጀምራል!\n\n{team_am(m['home'])} ከ {team_am(m['away'])} — "
+                body = (f"⏰ በ30 ደቂቃ ውስጥ ይጀምራል!\n\n{_h_nm} ከ {_a_nm} — "
                         f"{LEAGUE_AM.get(m['league'], m['league_name'])}\n🕒 {fmt_eat(m['kickoff'])} (EAT)")
-                push_sport_alert("pre", m, f"{team_am(m['home'])} ከ {team_am(m['away'])} በቅርቡ ይጀምራል", body, "KICK-OFF SOON",
+                push_sport_alert("pre", m, f"{_h_nm} ከ {_a_nm} በቅርቡ ይጀምራል", body, "KICK-OFF SOON",
                                  line1=f"🕒 {fmt_eat(m['kickoff'])} (EAT)", tags_extra="#MatchDay #እግርኳስ")
             if m["state"] in ("in", "post") and (m["hs"] + m["as"]) > (st["hs"] + st["as"]):
                 new_goals = m["goals"][st["goals"]:] if len(m["goals"]) > st["goals"] else []
                 g = new_goals[-1] if new_goals else {}
                 scorer = _goal_line(g, m) if g else "ጎል ተቆጥሯል"
-                body = (f"⚽ ጎል!\n\n{team_am(m['home'])} {m['hs']} - {m['as']} {team_am(m['away'])}\n{scorer}።\n"
+                body = (f"⚽ ጎል!\n\n{_h_nm} {m['hs']} - {m['as']} {_a_nm}\n{scorer}።\n"
                         f"🏆 {LEAGUE_AM.get(m['league'], m['league_name'])}")
-                push_sport_alert("goal", m, f"ጎል! {team_am(m['home'])} {m['hs']}-{m['as']} {team_am(m['away'])}", body, "GOAL!",
+                push_sport_alert("goal", m, f"ጎል! {_h_nm} {m['hs']}-{m['as']} {_a_nm}", body, "GOAL!",
                                  line1=(g.get("player") or "") + (f" {g.get('min')}" if g.get("min") else ""),
                                  tags_extra="#Goal #ጎል #እግርኳስ")
             st.update(hs=m["hs"], **{"as": m["as"]}, goals=len(m["goals"]))
             if m["status_name"] == "STATUS_HALFTIME" and not st["ht"]:
                 st["ht"] = True
                 gl = "\n".join("⚽ " + _goal_line(g, m) for g in m["goals"][:6])
-                body = (f"⏸ እረፍት\n\n{team_am(m['home'])} {m['hs']} - {m['as']} {team_am(m['away'])}\n"
+                body = (f"⏸ እረፍት\n\n{_h_nm} {m['hs']} - {m['as']} {_a_nm}\n"
                         f"🏆 {LEAGUE_AM.get(m['league'], m['league_name'])}" + (f"\n\n{gl}" if gl else ""))
-                push_sport_alert("ht", m, f"እረፍት፡ {team_am(m['home'])} {m['hs']}-{m['as']} {team_am(m['away'])}", body, "HALF TIME",
+                push_sport_alert("ht", m, f"እረፍት፡ {_h_nm} {m['hs']}-{m['as']} {_a_nm}", body, "HALF TIME",
                                  tags_extra="#HalfTime #እግርኳስ")
             if m["state"] == "post" and not st["ft"]:
                 st["ft"] = True
                 gl = "\n".join("⚽ " + _goal_line(g, m) for g in m["goals"][:8])
-                body = (f"🏁 ጨዋታው ተጠናቀቀ\n\n{team_am(m['home'])} {m['hs']} - {m['as']} {team_am(m['away'])}\n"
+                body = (f"🏁 ጨዋታው ተጠናቀቀ\n\n{_h_nm} {m['hs']} - {m['as']} {_a_nm}\n"
                         f"🏆 {LEAGUE_AM.get(m['league'], m['league_name'])}" + (f"\n\n{gl}" if gl else ""))
-                push_sport_alert("ft", m, f"የጨዋታ ፍጻሜ፡ {team_am(m['home'])} {m['hs']}-{m['as']} {team_am(m['away'])}", body,
+                push_sport_alert("ft", m, f"የጨዋታ ፍጻሜ፡ {_h_nm} {m['hs']}-{m['as']} {_a_nm}", body,
                                  "FULL TIME", tags_extra="#FullTime #ውጤት #እግርኳስ")
         try:
             _maybe_push_standings(lg, _ms)
@@ -10098,14 +10208,15 @@ def cmd_table(message):
     arg = parts[1].lower() if len(parts) > 1 else (cmd0[5:] if cmd0.startswith("table") and len(cmd0) > 5 else "epl")
     league = TABLE_ALIASES.get(arg, arg if "." in arg else "eng.1")
     ack = send_progress(message.chat.id, "📊 የደረጃ ሰንጠረዥ እና ነጥቦችን እያመጣሁ ነው...")
-    res = format_standings_post(league, top=10)
+    _top_n = 16 if league == "uefa.champions" else 20
+    res = format_standings_post(league, top=_top_n)
     if not res:
         deliver(message.chat.id, ack, "ሄኖክ፣ የደረጃ ሰንጠረዡን አሁን ማምጣት አልቻልኩም 😕 (ለምሳሌ: `/table epl`, `/table laliga`, `/table ucl`)")
         return
     post, headline = res
     table_card = None
     try:
-        table_card = compose_standings_card(league, espn_standings(league, top=10))
+        table_card = compose_standings_card(league, espn_standings(league, top=_top_n))
     except Exception as e:
         log.warning("table poster failed, using old card: %s", short_reason(e, 100))
     if table_card:
