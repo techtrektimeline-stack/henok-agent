@@ -6133,7 +6133,22 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         for _st_m in _sibs_to_mark:
             mark_seen(_st_m)
         hdr = HUNT_HEADERS["coffee"] if segment == "coffee" else HUNT_HEADERS[brand]
-        present_draft(OWNER_ID, "ሰበር ዜና", d, hdr, start)
+        _can_auto = (
+            not manual
+            and _auto_post_enabled.get(brand, False)
+            and segment not in ("bego",)
+            and _story_age_hours(story) <= AUTO_POST_MAX_AGE_H
+            and (time.time() - _last_auto_post_ts.get(brand, 0.0)) >= AUTO_POST_MIN_GAP_SEC
+        )
+        if _can_auto:
+            _ed_ok, _ed_why, _am_sc, _v_sc = henok_editor_review(d, topic, facts, brand, extra_images=best_extra_imgs)
+            if _ed_ok:
+                _auto_publish_news(d, brand, _am_sc, _v_sc)
+            else:
+                present_draft(OWNER_ID, "ሰበር ዜና", d,
+                              f"{hdr}\n⚠️ ዋና አዘጋጅ ራሱ አልለቀቀውም ({_ed_why}) — አይተህ አጽድቅ", start)
+        else:
+            present_draft(OWNER_ID, "ሰበር ዜና", d, hdr, start)
         try:
             _offer_news_video(story, topic, brand)
         except Exception as _ve:
@@ -6149,6 +6164,209 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         return "failed"
     finally:
         lock.release()
+
+
+
+# ── Henok's AI Editor-in-Chief & Immediate Quality-Gated Auto-Post ──
+_auto_post_enabled = {
+    "media": os.environ.get("MEDIA_AUTO_POST", "1").strip() != "0",
+    "sport": os.environ.get("SPORT_NEWS_AUTO_POST", "1").strip() != "0",
+}
+AUTO_EDITOR_MIN_SCORE = int(os.environ.get("AUTO_EDITOR_MIN_SCORE", "8"))
+AUTO_POST_MAX_AGE_H = float(os.environ.get("AUTO_POST_MAX_AGE_H", "3"))
+AUTO_POST_MIN_GAP_SEC = int(os.environ.get("AUTO_POST_MIN_GAP_SEC", "120"))
+_last_auto_post_ts = {"media": 0.0, "sport": 0.0}
+
+_HENOK_EDITOR_SYSTEM = (
+    "You are Henok Habtamu, founder and Editor-in-Chief of Sekela Media & Sekela Sport in Addis Ababa, Ethiopia. "
+    "Review this Amharic news draft against the source facts.\n"
+    "1. Check natural Addis Ababa Amharic fluency (ETV/Fana/BBC Amharic standard): smooth prepositions (በ, ለ, ከ, የ), "
+    "correct verb agreement, zero machine-translated English syntax, punchy 4-7 word headline, and zero invented facts/numbers.\n"
+    "2. If fluency or grammar is below 9/10, rewrite headline, lead, and context cleanly while keeping every fact accurate.\n"
+    "Return ONLY valid JSON: "
+    "{\"score\": <int 0-10>, \"approved\": <true/false>, \"headline\": \"...\", \"lead\": \"...\", \"context\": \"...\", \"reason\": \"short note\"}"
+)
+
+
+def _story_age_hours(story):
+    ts = story.get("ts") or story.get("published_ts")
+    if ts:
+        try:
+            return max(0.0, (time.time() - float(ts)) / 3600.0)
+        except Exception:
+            pass
+    return 0.0
+
+
+def _vision_photo_match(img_bytes, headline, lead, topic=""):
+    if not img_bytes:
+        return False, 0, "ምስል የለም"
+    keys = [k for k in (GEMINI_API_KEYS or [GEMINI_API_KEY]) if k]
+    if not keys:
+        return False, 0, "Gemini API key የለም"
+    mime = "image/png" if bytes(img_bytes[:8]).startswith(b"\x89PNG") else "image/jpeg"
+    b64 = base64.b64encode(img_bytes).decode("ascii")
+    prompt = (
+        "You are Henok, Editor-in-Chief of Sekela Media in Addis Ababa. Look closely at this news poster/photo.\n"
+        f"Headline: {headline}\nLead: {lead}\nTopic: {topic[:220]}\n\n"
+        "Evaluate STRICTLY:\n"
+        "1. Does the photo genuinely match this specific news story, subject, and mood? (Reject unrelated people, wrong sport/country, generic random stock photos).\n"
+        "2. Is the visual quality clean (no glaring third-party watermarks, no badly cut-off faces/heads, readable)?\n"
+        "Return ONLY JSON: {\"match\": true/false, \"score\": <int 0-10>, \"reason\": \"short reason\"}"
+    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}, {"inlineData": {"mimeType": mime, "data": b64}}]}],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 300},
+    }
+    for model in (GEMINI_PREFERRED[:2] if GEMINI_PREFERRED else ["gemini-2.5-flash"]):
+        try:
+            data = _gemini_call(model, payload, retries=2, timeout=25)
+            txt, _ = _extract(data)
+            s_i, e_i = txt.find("{"), txt.rfind("}")
+            if s_i != -1 and e_i > s_i:
+                res = json.loads(txt[s_i:e_i + 1])
+                sc = int(res.get("score") or 0)
+                ok = bool(res.get("match")) and sc >= AUTO_EDITOR_MIN_SCORE
+                return ok, sc, str(res.get("reason") or "OK")[:90]
+        except Exception as _ve:
+            log.info("vision photo check (%s) skipped: %s", model, short_reason(_ve, 80))
+    return False, 0, "Vision ፍተሻ አልተሳካም"
+
+
+def _editor_amharic_polish(d, facts, topic=""):
+    pkg = dict(d.get("pkg") or {})
+    if not pkg.get("headline") and not d.get("headline"):
+        return False, 0, "ርዕስ የለም"
+    payload = json.dumps({
+        "facts": (facts or topic or "")[:4000],
+        "headline": pkg.get("headline") or d.get("headline") or "",
+        "lead": pkg.get("lead") or "",
+        "context": pkg.get("context") or "",
+    }, ensure_ascii=False)
+    try:
+        raw, _ = llm_write(payload, system=_HENOK_EDITOR_SYSTEM, max_tokens=1600, temperature=0.2,
+                            allow_gemini=True, models=NEWS_WRITER_MODELS, gemini_first=True)
+        if not raw:
+            return False, 0, "Editor AI አልተገኘም"
+        s_i, e_i = raw.find("{"), raw.rfind("}")
+        if s_i == -1 or e_i <= s_i:
+            return False, 0, "Editor JSON አልተመለሰም"
+        res = json.loads(raw[s_i:e_i + 1])
+    except Exception as _ee:
+        return False, 0, f"Editor ፍተሻ ስህተት: {short_reason(_ee, 60)}"
+
+    sc = int(res.get("score") or 0)
+    ok = bool(res.get("approved")) and sc >= AUTO_EDITOR_MIN_SCORE
+    new_hl = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(str(res.get("headline") or pkg.get("headline") or "").strip())))
+    new_lead = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(str(res.get("lead") or pkg.get("lead") or "").strip())))
+    new_ctx = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(str(res.get("context") or pkg.get("context") or "").strip())))
+    if new_hl and new_lead:
+        old_hl = d.get("headline")
+        pkg["headline"], pkg["lead"], pkg["context"] = new_hl, new_lead, new_ctx
+        rebuilt = assemble_news_post(pkg, facts or "", d.get("sources") or [], bool(d.get("unverified")), d.get("brand", "media"), segment=d.get("segment"))
+        if rebuilt:
+            d["pkg"] = pkg
+            d["post"], d["headline"] = rebuilt
+            if new_hl != old_hl and d.get("bg"):
+                seg = d.get("segment")
+                br = d.get("brand", "media")
+                badge = COFFEE_BADGE if seg == "coffee" else (BEGO_BADGE if seg == "bego" else BRANDS[br]["badge"])
+                d["image"] = compose_card(d["bg"], d["headline"], badge, ai=bool(d.get("is_ai")), brand=br, segment=seg) or d["bg"]
+                d["card"] = True
+    return ok, sc, str(res.get("reason") or "OK")[:90]
+
+
+def henok_editor_review(d, topic, facts, brand, extra_images=None):
+    """Henok's Editor-in-Chief Gate: (1) Amharic polish + score, (2) Gemini Vision photo-match + auto-swap."""
+    am_ok, am_sc, am_why = _editor_amharic_polish(d, facts, topic)
+    if not am_ok:
+        return False, f"አማርኛ ({am_sc}/10): {am_why}", am_sc, 0
+
+    hl = d.get("headline") or ""
+    lead = (d.get("pkg") or {}).get("lead") or ""
+    v_ok, v_sc, v_why = _vision_photo_match(d.get("image") or d.get("bg"), hl, lead, topic)
+    if v_ok:
+        return True, "OK", am_sc, v_sc
+
+    # Try swapping photo up to 2 times if Vision rejected the first image
+    seg = d.get("segment")
+    badge = COFFEE_BADGE if seg == "coffee" else (BEGO_BADGE if seg == "bego" else BRANDS[brand]["badge"])
+    tried = 0
+    for eu in list(extra_images or [])[:4]:
+        if tried >= 2:
+            break
+        try:
+            cand_b = _photo_bytes(eu)
+            if not cand_b or _image_quality_score(cand_b) < 35:
+                continue
+            tried += 1
+            cand_card = compose_card(cand_b, hl, badge, ai=False, brand=brand, segment=seg) or cand_b
+            c_ok, c_sc, c_why = _vision_photo_match(cand_card, hl, lead, topic)
+            if c_ok:
+                d["bg"], d["image"], d["card"], d["real"], d["is_ai"] = cand_b, cand_card, True, True, False
+                return True, "OK (ፎቶ ተቀይሮ)", am_sc, c_sc
+        except Exception:
+            pass
+    if tried < 2:
+        try:
+            fresh_b = _find_fresh_photo_for_draft(d)
+            if fresh_b:
+                cand_card = compose_card(fresh_b, hl, badge, ai=False, brand=brand, segment=seg) or fresh_b
+                c_ok, c_sc, c_why = _vision_photo_match(cand_card, hl, lead, topic)
+                if c_ok:
+                    d["bg"], d["image"], d["card"], d["real"], d["is_ai"] = fresh_b, cand_card, True, True, False
+                    return True, "OK (አዲስ ፎቶ)", am_sc, c_sc
+        except Exception:
+            pass
+    return False, f"ፎቶ ({v_sc}/10): {v_why}", am_sc, v_sc
+
+
+def _auto_publish_news(d, brand, am_sc, v_sc):
+    pid = uuid.uuid4().hex[:10]
+    tg_ok, fb_ok = False, False
+    tg_err, fb_err = "", ""
+    mid = None
+    try:
+        res_tg = publish_telegram(d)
+        mid = res_tg[0] if isinstance(res_tg, tuple) else res_tg
+        tg_ok = True
+    except Exception as e:
+        tg_err = short_reason(e, 80)
+    fb_pid = None
+    if fb_enabled(brand):
+        try:
+            fb_pid = fb_publish(d["post"], image_bytes=d.get("image"), brand=brand)
+            fb_ok = True
+        except Exception as e:
+            fb_err = short_reason(e, 80)
+    with state_lock:
+        published[pid] = {
+            "brand": brand, "post": d["post"], "headline": d["headline"],
+            "file_id": None, "msg_id": mid, "fb_post_id": fb_pid,
+            "has_photo": bool(d.get("image")), "ts": time.time(),
+        }
+    prune(published, 60)
+    if tg_ok or fb_ok:
+        _last_auto_post_ts[brand] = time.time()
+    status = []
+    if tg_ok:
+        status.append(f"Telegram ({BRANDS[brand]['tg']})")
+    elif tg_err:
+        status.append(f"TG አልተሳካም: {tg_err}")
+    if fb_ok:
+        status.append(f"Facebook ({brand_label(brand)})")
+    elif fb_err:
+        status.append(f"FB አልተሳካም: {fb_err}")
+    try:
+        bot.send_message(
+            OWNER_ID,
+            f"✅ የሄኖክ ዋና አዘጋጅ ቼክ አልፎ ተለጥፏል → {' + '.join(status)}\n"
+            f"📝 አማርኛ: {am_sc}/10 | 🖼️ ፎቶ: {v_sc}/10\n\n🔴 {d['headline']}",
+            reply_markup=published_keyboard(pid),
+        )
+    except Exception:
+        pass
+    return tg_ok or fb_ok
 
 
 _hunt_fail_streak = {"media": 0, "sport": 0}
@@ -10198,6 +10416,35 @@ def cmd_breaking(message):
 @private_owner_only
 def cmd_sport(message):
     _manual_hunt(message.chat.id, "sport")
+
+
+@bot.message_handler(commands=["autopost"])
+@private_owner_only
+def cmd_autopost(message):
+    parts = (message.text or "").lower().split()
+    arg1 = parts[1] if len(parts) > 1 else ""
+    arg2 = parts[2] if len(parts) > 2 else ""
+    if arg1 in ("on", "1"):
+        _auto_post_enabled["media"] = True
+        _auto_post_enabled["sport"] = True
+    elif arg1 in ("off", "0"):
+        _auto_post_enabled["media"] = False
+        _auto_post_enabled["sport"] = False
+    elif arg1 in ("media", "sport") and arg2 in ("on", "off", "1", "0"):
+        _auto_post_enabled[arg1] = arg2 in ("on", "1")
+    m_st = "ON ✅" if _auto_post_enabled["media"] else "OFF ⏸"
+    s_st = "ON ✅" if _auto_post_enabled["sport"] else "OFF ⏸"
+    sp_live = "ON ✅" if SPORT_AUTO_POST else "OFF ⏸"
+    bot.reply_to(
+        message,
+        f"🤖 *የሄኖክ ዋና አዘጋጅ (Auto-Post)*\n"
+        f"• Sekela Media ዜና: *{m_st}*\n"
+        f"• Sekela Sport ዜና: *{s_st}*\n"
+        f"• Sport ላይቭ ጎል/ውጤት: *{sp_live}*\n"
+        f"• ዝቅተኛ የጥራት ነጥብ: *{AUTO_EDITOR_MIN_SCORE}/10* (አማርኛ + Vision ፎቶ)\n\n"
+        f"መቀየሪያ: `/autopost on` | `/autopost off` | `/autopost media off`",
+        parse_mode="Markdown",
+    )
 
 
 @bot.message_handler(commands=["table", "standings", "tableepl", "tablelaliga", "tableucl"])
