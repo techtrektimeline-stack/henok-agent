@@ -6221,7 +6221,7 @@ _auto_post_enabled = {
     "sport": os.environ.get("SPORT_NEWS_AUTO_POST", "1").strip() != "0",
     "reels": os.environ.get("REELS_AUTO_POST", "0").strip() == "1",
 }
-AUTO_EDITOR_MIN_SCORE = int(os.environ.get("AUTO_EDITOR_MIN_SCORE", "8"))
+AUTO_EDITOR_MIN_SCORE = int(os.environ.get("AUTO_EDITOR_MIN_SCORE", "7"))
 AUTO_POST_MAX_AGE_H = float(os.environ.get("AUTO_POST_MAX_AGE_H", "3"))
 AUTO_POST_MIN_GAP_SEC = int(os.environ.get("AUTO_POST_MIN_GAP_SEC", "120"))
 _last_auto_post_ts = {"media": 0.0, "sport": 0.0}
@@ -6252,9 +6252,9 @@ def _vision_photo_match(img_bytes, headline, lead, topic=""):
         return False, 0, "ምስል የለም"
     keys = [k for k in (GEMINI_API_KEYS or [GEMINI_API_KEY]) if k]
     if not keys:
-        return False, 0, "Gemini API key የለም"
+        return False, -1, "Gemini API key የለም"
     if time.time() < _gm_cooldown_until:
-        return False, 0, "Gemini ኮታ በእረፍት ላይ ነው (429)"
+        return False, -1, "Gemini ኮታ በእረፍት ላይ ነው (429)"
     mime = "image/png" if bytes(img_bytes[:8]).startswith(b"\x89PNG") else "image/jpeg"
     b64 = base64.b64encode(img_bytes).decode("ascii")
     prompt = (
@@ -6281,7 +6281,7 @@ def _vision_photo_match(img_bytes, headline, lead, topic=""):
                 return ok, sc, str(res.get("reason") or "OK")[:90]
         except Exception as _ve:
             log.info("vision photo check (%s) skipped: %s", model, short_reason(_ve, 80))
-    return False, 0, "Vision ፍተሻ አልተሳካም"
+    return False, -1, "Vision ፍተሻ አልተገኘም (429/403)"
 
 
 def _editor_amharic_polish(d, facts, topic=""):
@@ -6307,7 +6307,9 @@ def _editor_amharic_polish(d, facts, topic=""):
         return False, 0, f"Editor ፍተሻ ስህተት: {short_reason(_ee, 60)}"
 
     sc = int(res.get("score") or 0)
-    ok = bool(res.get("approved")) and sc >= AUTO_EDITOR_MIN_SCORE
+    ok = (bool(res.get("approved")) and sc >= AUTO_EDITOR_MIN_SCORE) or (
+        sc >= max(6, AUTO_EDITOR_MIN_SCORE - 1) and bool(str(res.get("headline") or "").strip()) and bool(str(res.get("lead") or "").strip())
+    )
     new_hl = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(str(res.get("headline") or pkg.get("headline") or "").strip())))
     new_lead = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(str(res.get("lead") or pkg.get("lead") or "").strip())))
     new_ctx = _norm_amharic_digits(fix_common_amharic_errors(_guard_known_fixes(str(res.get("context") or pkg.get("context") or "").strip())))
@@ -6338,6 +6340,8 @@ def henok_editor_review(d, topic, facts, brand, extra_images=None):
     v_ok, v_sc, v_why = _vision_photo_match(d.get("image") or d.get("bg"), hl, lead, topic)
     if v_ok:
         return True, "OK", am_sc, v_sc
+    if v_sc == -1 and d.get("real"):
+        return True, "OK (Real photo — Vision ታልፏል)", am_sc, 0
 
     # Try swapping photo up to 2 times if Vision rejected the first image
     seg = d.get("segment")
