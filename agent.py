@@ -656,36 +656,55 @@ def _ai_error_hint():
     return ("\n🔍 ምክንያት: " + " | ".join(parts)) if parts else ""
 
 
-def _gemini_call(model, payload, retries=3, timeout=GEMINI_TIMEOUT):
+_gm_key_cooldown = {}
+_gm_aiplatform_disabled = set()
+
+
+def _gemini_call(model, payload, retries=2, timeout=GEMINI_TIMEOUT):
     global _gm_key_idx
-    keys = GEMINI_API_KEYS or [GEMINI_API_KEY]
+    keys = [k for k in (GEMINI_API_KEYS or [GEMINI_API_KEY]) if k]
+    if not keys:
+        raise GeminiError("GEMINI_API_KEY missing")
+    now = time.time()
     last_r = None
+    last_err_txt = ""
     for k_try in range(len(keys)):
-        key = keys[(_gm_key_idx + k_try) % len(keys)]
+        idx = (_gm_key_idx + k_try) % len(keys)
+        key = keys[idx]
+        if now < _gm_key_cooldown.get(key, 0.0):
+            continue
         urls = [
-            (f"{GEMINI_BASE}/models/{model}:generateContent", {"x-goog-api-key": key, "Content-Type": "application/json"}, None),
+            (f"{GEMINI_BASE}/models/{model}:generateContent", {"x-goog-api-key": key, "Content-Type": "application/json"}, None, False),
         ]
-        if str(key).startswith("AQ."):
-            urls.append((f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent", {"Content-Type": "application/json"}, {"key": key}))
-        for url, headers, params in urls:
+        if str(key).startswith("AQ.") and key not in _gm_aiplatform_disabled:
+            urls.append((f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent", {"Content-Type": "application/json"}, {"key": key}, True))
+        for url, headers, params, is_aip in urls:
             for attempt in range(1, retries + 1):
-                r = requests.post(url, headers=headers, params=params, json=payload, timeout=timeout)
+                try:
+                    r = requests.post(url, headers=headers, params=params, json=payload, timeout=timeout)
+                except Exception as _re:
+                    last_err_txt = str(_re)[:140]
+                    continue
                 last_r = r
                 if r.status_code == 200:
-                    _gm_key_idx = (_gm_key_idx + k_try) % len(keys)
+                    _gm_key_idx = idx
                     return r.json()
-                if r.status_code == 429 and len(keys) > 1:
+                if is_aip and r.status_code == 403 and "Agent Platform API" in (r.text or ""):
+                    _gm_aiplatform_disabled.add(key)
                     break
-                if r.status_code in (429, 500, 502, 503, 504) and attempt < retries:
-                    time.sleep(2 * attempt)
+                if r.status_code == 429:
+                    _gm_key_cooldown[key] = time.time() + 180
+                    if len(keys) > 1:
+                        break
+                if r.status_code in (500, 502, 503, 504) and attempt < retries:
+                    time.sleep(1.5 * attempt)
                     continue
                 break
             if last_r is not None and last_r.status_code == 429:
                 break
     code = last_r.status_code if last_r is not None else 0
-    txt = (last_r.text[:200] if last_r is not None else "")
+    txt = (last_r.text[:200] if last_r is not None else (last_err_txt or "all keys on cooldown"))
     raise GeminiError(f"{model} HTTP {code}: {txt}")
-    raise GeminiError(f"{model}: exhausted retries")
 
 
 def _extract(data):
@@ -767,7 +786,7 @@ _gm_cooldown_until = 0.0
 def gemini_generate(contents, system=None, grounding=False, temperature=0.8, max_tokens=8192):
     global _gm_cooldown_until
     if time.time() < _gm_cooldown_until:
-        raise GeminiError("Gemini on cooldown after HTTP 0")
+        raise GeminiError("Gemini on brief cooldown (429/quota)")
     if not GEMINI_API_KEY:
         raise GeminiError("GEMINI_API_KEY missing")
     payload = {
@@ -799,7 +818,7 @@ def gemini_generate(contents, system=None, grounding=False, temperature=0.8, max
                 last_err = e
     _last_ai_error["gm"] = short_reason(last_err, 90)
     if "HTTP 0" in str(last_err) or "HTTP 429" in str(last_err):
-        _gm_cooldown_until = time.time() + 300
+        _gm_cooldown_until = time.time() + 90
     raise GeminiError(f"all Gemini models failed: {last_err}")
 
 
@@ -3624,7 +3643,8 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
     pkg, (post, headline) = best
     if segment != "bego":
         try:
-            pkg = proofread_pkg(pkg, engine=locals().get("_used_eng"))
+            if not _auto_post_enabled.get(brand, False):
+                pkg = proofread_pkg(pkg, engine=locals().get("_used_eng"))
         except Exception as _pe:
             log.warning("Amharic proofread step skipped safely: %s", short_reason(_pe, 120))
         _src_label = resolve_source(pkg.get("source", ""), facts or "", sources, unverified)
@@ -6039,7 +6059,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         else:
             stories, scan_sources = [], []
         # Original-news desk: social-platform trends are scanned on their own schedule, NOT only when outlet feeds run dry
-        if manual or time.time() - _trend_last[brand] >= TREND_SCAN_MIN * 60:
+        if manual or (len(unseen_feeds) < 4 and time.time() - _trend_last[brand] >= TREND_SCAN_MIN * 60):
             _trend_last[brand] = time.time()
             _t_stories, _t_sources = social_trend_scan(brand)
             if _t_stories:
@@ -6233,6 +6253,8 @@ def _vision_photo_match(img_bytes, headline, lead, topic=""):
     keys = [k for k in (GEMINI_API_KEYS or [GEMINI_API_KEY]) if k]
     if not keys:
         return False, 0, "Gemini API key የለም"
+    if time.time() < _gm_cooldown_until:
+        return False, 0, "Gemini ኮታ በእረፍት ላይ ነው (429)"
     mime = "image/png" if bytes(img_bytes[:8]).startswith(b"\x89PNG") else "image/jpeg"
     b64 = base64.b64encode(img_bytes).decode("ascii")
     prompt = (
@@ -6321,8 +6343,8 @@ def henok_editor_review(d, topic, facts, brand, extra_images=None):
     seg = d.get("segment")
     badge = COFFEE_BADGE if seg == "coffee" else (BEGO_BADGE if seg == "bego" else BRANDS[brand]["badge"])
     tried = 0
-    for eu in list(extra_images or [])[:4]:
-        if tried >= 2:
+    for eu in list(extra_images or [])[:2]:
+        if tried >= 1:
             break
         try:
             cand_b = _photo_bytes(eu)
@@ -6336,7 +6358,7 @@ def henok_editor_review(d, topic, facts, brand, extra_images=None):
                 return True, "OK (ፎቶ ተቀይሮ)", am_sc, c_sc
         except Exception:
             pass
-    if tried < 2:
+    if tried < 1:
         try:
             fresh_b = _find_fresh_photo_for_draft(d)
             if fresh_b:
