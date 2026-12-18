@@ -5499,6 +5499,30 @@ def safety_gate_check(text):
     return not bool(_UNSAFE_INCITEMENT.search(text))
 
 
+_AD_PROMO_RE = re.compile(
+    r"(?:ማስታወቂያ|ስፖንሰር|#\s*ad|#\s*sponsored|#\s*promo|sponsored\s+post|"
+    r"የሚሸለም|ይሸለማል|የገመተ|ግምትዎን|ግምት\s+ያስቀምጡ|predict\s*(?:and|&|to)\s*win|giveaway|"
+    r"ሪል\s*እስቴት|ሪልእስቴት|real\s*estate|አፓርታማ|ኮንዶሚኒየም\s*ሽያጭ|በቅናሽ|ሽያጭ\s+ተጀምሯል|"
+    r"1xbet|22bet|betika|habesha\s*bet|vamos\s*bet|melbet|linebet|betting|promo\s*code|ፕሮሞ\s*ኮድ|"
+    r"ይደውሉ\s*[:\d]|ለበለጠ\s*መረጃ\s*(?:ይደውሉ|ያነጋግሩን)|call\s*now|dm\s*us\s*to\s*order|order\s*now)",
+    re.I,
+)
+_BEGO_MISSING_RE = re.compile(
+    r"(?:አፋልጉኝ|የጠፋ(?:ች|ው)?|ጠፍቷል|ጠፍታለች|ጠፍቶብናል|ሰከላ\s*በጎ|የሕክምና\s*እርዳታ|missing\s+person|help\s+find)",
+    re.I,
+)
+
+
+def is_ad_or_promo(text):
+    """Block sponsored ads, real-estate promos, betting apps, and score-prediction giveaways from news feeds."""
+    return bool(text and _AD_PROMO_RE.search(text))
+
+
+def is_bego_missing_post(text):
+    """Identify missing-person / charity 'አፋልጉኝ' posts so they go ONLY to Sekela Media (bego), never Sekela Sport."""
+    return bool(text and _BEGO_MISSING_RE.search(text))
+
+
 
 # ── Cross-Source Semantic Dedup/Merge & Image Relevance Gate (from sekela_pipeline.py) ──
 _PIPE_MAX_HISTORY, _PIPE_FACTS_CAP = 40, 3000
@@ -6024,7 +6048,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                     and not is_seen(f"{s['title']} {s['summary']}")]
 
         if brand == "media":
-            rss_pool = [it for it in rss_pool if not story_is_sport(it)]
+            rss_pool = [it for it in rss_pool if not story_is_sport(it) and not is_ad_or_promo(f"{it.get('title', '')} {it.get('summary', '')}")]
         else:
             _eth_terms = ("ethiopia", "ethiopian", "walia", "walias", "ዋልያ", "ኢትዮጵያ", "ኢትዮጵያዊ")
             _sport_skip = ("women's", "womens", "wsl", "femeni", "golf", "tennis", "cricket", "rugby", "baseball",
@@ -6033,6 +6057,8 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
 
             def _sport_allowed(it):
                 st_txt = f"{it.get('title', '')} {it.get('summary', '')}".lower()
+                if is_ad_or_promo(st_txt) or is_bego_missing_post(st_txt):
+                    return False
                 if any(w in st_txt for w in _sport_skip) and not any(t in st_txt for t in _eth_terms):
                     return False
                 _cls = classify_sport_story(it, allow_transfers=True)
@@ -6066,7 +6092,7 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
                 stories = list(stories) + _t_stories
                 scan_sources = list(scan_sources or []) + list(_t_sources or [])
         combined = [s for s in (list(stories) + feed_stories)
-                    if safety_gate_check(f"{s.get('title','')} {s.get('summary','')}")
+                    if safety_gate_check(f"{s.get('title','')} {s.get('summary','')}") and not is_ad_or_promo(f"{s.get('title','')} {s.get('summary','')}")
                     and ((brand == "media" and not story_is_sport(s)) or (brand != "media" and _sport_allowed(s)))
                     and not re.search(r"\b(2020|2021|2022|2023|2024)\b", f"{s.get('title','')} {s.get('summary','')}")]
         _hist_items = []
@@ -6112,7 +6138,10 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         none_streak[brand] = 0
         if brand == "media":
             _ctype = classify_story_type(story, brand)
-            segment = _ctype if _ctype in ("coffee", "bego") else None
+            if is_bego_missing_post(f"{story.get('title', '')} {story.get('summary', '')}"):
+                segment = "bego"
+            else:
+                segment = _ctype if _ctype in ("coffee", "bego") else None
         start = time.time()
         # Multi-Source Sibling Merger: merge matching stories from other outlets (mark seen ONLY after draft succeeds)
         _sibs_to_mark = [f"{story['title']} {story['summary']}"]
@@ -6222,7 +6251,7 @@ _auto_post_enabled = {
     "reels": os.environ.get("REELS_AUTO_POST", "0").strip() == "1",
 }
 AUTO_EDITOR_MIN_SCORE = int(os.environ.get("AUTO_EDITOR_MIN_SCORE", "7"))
-AUTO_POST_MAX_AGE_H = float(os.environ.get("AUTO_POST_MAX_AGE_H", "3"))
+AUTO_POST_MAX_AGE_H = float(os.environ.get("AUTO_POST_MAX_AGE_H", "6"))
 AUTO_POST_MIN_GAP_SEC = int(os.environ.get("AUTO_POST_MIN_GAP_SEC", "120"))
 _last_auto_post_ts = {"media": 0.0, "sport": 0.0}
 
