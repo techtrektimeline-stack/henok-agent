@@ -4094,7 +4094,10 @@ def publish_telegram(d):
                 m = bot.send_message(chan, chunk, disable_web_page_preview=True)
                 text_id = text_id or m.message_id
             return text_id or msgs[0].message_id, "text", chan
-    photo = d.get("file_id") or (_as_photo(d["image"]) if d.get("image") else None)
+    _keep_card_on_tg = d.get("topic") in ("standings", "lineup")
+    _tg_img = d.get("image") if _keep_card_on_tg else (d.get("bg") or d.get("image"))
+    _use_fid = d.get("file_id") if (_keep_card_on_tg or not d.get("bg")) else None
+    photo = _use_fid or (_as_photo(_tg_img) if _tg_img else None)
     if photo:
         if len(post) <= CAPTION_LIMIT:
             m = bot.send_photo(chan, photo, caption=post)
@@ -5213,11 +5216,11 @@ ETH_TG_CHANNELS = os.environ.get(
     "PMOEthiopia,AdanechAbiebie,HOPREthiopia,ethiotelecom,EthiopianElectricUtility,AAWSA_Official,"
     "flyethiopian,MohEthiopia,mfaethiopia,MInTEthiopia,MoF_Ethiopia,ICS_Ethiopia,EOTC_TV,"
     "EthiopianIslamicAffairs,ShegerFM102_1,AhaduFM943,BisratFM1011,BBCAmharic,addisstandard,"
-    "alainamharic,ebcnews,ENA_Ethiopia"
+    "alainamharic,ebcnews,ENA_Ethiopia,gursha,gurshapage,Gursha_Page,tigraionline,dimtsiweyane,ethiopia_insider,fana_television"
 )
 SPORT_TG_CHANNELS = os.environ.get(
     "SPORT_TG_CHANNELS",
-    "tikvahethsport,ethiosport,soccerethiopia,433,FabrizioRomano,Arsenal_Ethiopia,ManUtd_Ethiopia,Ethiopian_Football"
+    "tikvahethsport,ethiosport,soccerethiopia,433,FabrizioRomano,Arsenal_Ethiopia,ManUtd_Ethiopia,Ethiopian_Football,gurshasport,BishoftuSport"
 )
 
 
@@ -5868,7 +5871,7 @@ def filter_fresh_items(items, max_age_hours=6):
 _BUZZ_MEDIA_QUERIES = (
     "TikTok Creative Awards Ethiopia", "TikTok ኢትዮጵያ", "YouTube ኢትዮጵያ trending",
     "Ethiopian creator awards", "Ethiopia economy Birr", "Addis Ababa news",
-    "Ethiopia ministry announcement", "Ethiopia news today",
+    "Ethiopia ministry announcement", "Ethiopia news today", "Gursha Ethiopia", "Tigray Ethiopia news today", "Ethiopia viral today",
 )
 _BUZZ_SPORT_QUERIES = (
     "Ethiopian Premier League today", "Walias Ethiopia", "Ethiopian athletics",
@@ -7668,7 +7671,7 @@ def _auto_publish_sport(d, label):
 
 
 def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", line2="", tags_extra=""):
-    if kind not in SPORT_CARD_KINDS:
+    if kind in ("pre", "ht") or kind not in SPORT_CARD_KINDS:
         card_title = None
     if in_quiet_hours() and kind in ("goal", "pre", "ht"):
         return
@@ -7679,7 +7682,10 @@ def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", l
         return
     tags = " ".join(build_tags("sport", (LEAGUE_TAGS.get(m["league"], "") + " " + tags_extra).strip(), headline)) if m else \
         " ".join(build_tags("sport", tags_extra, headline))
-    post = f"🔴 {headline}\n\n{body}\n\n{brand_footer('sport')}\n\n{tags}"
+    if kind == "goal" and m:
+        post = f"⚽ {m['home_score']} - {m['away_score']} | {headline}\n\n{brand_footer('sport')}\n\n{tags}"
+    else:
+        post = f"🔴 {headline}\n\n{body}\n\n{brand_footer('sport')}\n\n{tags}"
     _sc_who, _sc_club = _latest_scorer(m) if m else ("", "")
     bg = find_match_photo(m, scorer=_sc_who, scorer_club=_sc_club) if (card_title and m and kind in ("ft", "ht", "goal", "pre")) else None
     card = compose_score_card(card_title, m, line1, line2, bg_bytes=bg) if (card_title and m) else None
@@ -10607,6 +10613,218 @@ def cmd_cancel(message):
     with state_lock:
         awaiting_topic.pop(message.from_user.id, None)
     bot.send_message(message.chat.id, "እሺ ሄኖክ፣ ተሰርዟል ✅", reply_markup=sekela_hub_keyboard())
+
+
+
+# ── Visual Match Lineup Card (ESPN Free Summary API — zero AI credit) ──
+def espn_match_lineups(league, event_id):
+    """Fetch starting XI lineups and formations from ESPN match summary endpoint."""
+    try:
+        r = requests.get(
+            f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/summary",
+            params={"event": str(event_id), "_t": int(time.time() // 60)},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; SekelaSport/2.0)"},
+            timeout=12,
+        )
+        if not r.ok:
+            return None
+        js = r.json()
+        rosters = js.get("rosters") or []
+        if len(rosters) < 2:
+            return None
+        teams_out = []
+        for ros in rosters[:2]:
+            team = ros.get("team") or {}
+            name = team.get("displayName") or team.get("name") or "Team"
+            formation = ros.get("formation") or ""
+            starters = []
+            for p in (ros.get("roster") or []):
+                if p.get("starter"):
+                    ath = p.get("athlete") or {}
+                    num = str(p.get("jersey") or "")
+                    pname = ath.get("shortName") or ath.get("displayName") or ""
+                    if pname:
+                        starters.append((num, pname))
+            if not starters:
+                return None
+            teams_out.append({"name": name, "formation": formation, "starters": starters[:11]})
+        return teams_out
+    except Exception as e:
+        log.info("espn_match_lineups failed: %s", short_reason(e, 80))
+        return None
+
+
+def compose_lineup_card(home_name, away_name, lineups, league_label="", width=1080, height=1350):
+    """Clean 1080x1350 side-by-side Starting XI lineup card with zero text clutter."""
+    if not PIL_OK or not lineups or len(lineups) < 2:
+        return None
+    eth_path = find_ethiopic_font()
+    if not eth_path:
+        return None
+    try:
+        W, H = width, height
+        canvas = Image.new("RGB", (W, H), (14, 18, 24))
+        draw = ImageDraw.Draw(canvas)
+        # Pitch accent header
+        draw.rectangle([0, 0, W, 190], fill=(0, 110, 68))
+        draw.rectangle([0, 184, W, 194], fill=(255, 255, 255))
+        f_title = ImageFont.truetype(eth_path, 46)
+        f_sub = _latin_font(28)
+        f_team = ImageFont.truetype(eth_path, 38)
+        f_form = _latin_font(26)
+        f_num = _latin_font(26)
+        f_pl = _latin_font(28)
+        f_foot = ImageFont.truetype(eth_path, 28)
+
+        draw.text((54, 42), "📋 አሰላለፍ | STARTING XI", font=f_title, fill=(255, 255, 255))
+        if league_label:
+            draw.text((56, 118), league_label, font=f_sub, fill=(225, 245, 235))
+
+        # Divider down center
+        mid = W // 2
+        draw.line([(mid, 225), (mid, H - 115)], fill=(45, 55, 68), width=3)
+
+        h_am, a_am = match_teams_am(home_name, away_name)
+        for col, (t_data, t_label) in enumerate(zip(lineups[:2], (h_am, a_am))):
+            x0 = 42 if col == 0 else mid + 32
+            accent = (220, 48, 70) if col == 0 else (40, 145, 235)
+            draw.rounded_rectangle([x0, 225, x0 + mid - 74, 305], radius=14, fill=accent)
+            draw.text((x0 + 18, 240), str(t_label)[:18], font=f_team, fill=(255, 255, 255))
+            if t_data.get("formation"):
+                draw.text((x0 + 18, 322), f"Formation: {t_data['formation']}", font=f_form, fill=(170, 210, 190))
+            y = 376
+            row_h = 70
+            for num, pname in t_data.get("starters", [])[:11]:
+                draw.rounded_rectangle([x0, y, x0 + mid - 74, y + 56], radius=10, fill=(24, 30, 40))
+                if num:
+                    draw.rounded_rectangle([x0 + 10, y + 10, x0 + 58, y + 46], radius=8, fill=accent)
+                    draw.text((x0 + 18, y + 12), num[:2], font=f_num, fill=(255, 255, 255))
+                draw.text((x0 + 74, y + 12), pname[:20], font=f_pl, fill=(240, 244, 248))
+                y += row_h
+
+        # Footer
+        draw.rectangle([0, H - 88, W, H], fill=(10, 13, 18))
+        draw.text((54, H - 62), "ሰከላ ስፖርት  •  @SekelaSportET", font=f_foot, fill=(190, 200, 210))
+        buf = io.BytesIO()
+        canvas.save(buf, "JPEG", quality=92)
+        return buf.getvalue()
+    except Exception as e:
+        log.warning("compose_lineup_card failed: %s", short_reason(e, 90))
+        return None
+
+
+@bot.message_handler(commands=["lineup", "lineups"])
+@private_owner_only
+def cmd_lineup(message):
+    chat_id = message.chat.id
+    q = (message.text or "").split(None, 1)
+    q = q[1].strip().lower() if len(q) > 1 else ""
+    ms = refresh_schedule(force=False) or []
+    ms = sorted(ms, key=lambda x: (not notable_match(x), x["kickoff"]))
+    picked = None
+    for m in ms:
+        if q and (q in m.get("home", "").lower() or q in m.get("away", "").lower()):
+            picked = m
+            break
+    if not picked and ms:
+        picked = ms[0]
+    if not picked:
+        bot.send_message(chat_id, "ሄኖክ፣ አሁን የሚታይ ጨዋታ አልተገኘም።")
+        return
+    lus = espn_match_lineups(picked["league"], picked["id"])
+    if not lus:
+        bot.send_message(chat_id, f"📋 የ *{picked['home']} vs {picked['away']}* አሰላለፍ ገና በ ESPN አልወጣም (ብዙውን ጊዜ ከጨዋታ 45–60 ደቂቃ በፊት ይወጣል)።", parse_mode="Markdown")
+        return
+    card = compose_lineup_card(picked["home"], picked["away"], lus, league_label=LEAGUE_TAGS.get(picked["league"], ""))
+    h_am, a_am = match_teams_am(picked["home"], picked["away"])
+    d = {
+        "post": f"📋 አሰላለፍ | {h_am} vs {a_am}\n\n{brand_footer('sport')}",
+        "headline": f"{h_am} vs {a_am} አሰላለፍ",
+        "image": card, "bg": card, "card": True, "brand": "sport", "topic": "lineup",
+        "sources": [("ESPN", "https://www.espn.com/soccer/")], "pkg": {}, "facts": "", "real": True, "unverified": False, "fixed": True,
+    }
+    present_draft(chat_id, "አሰላለፍ", d, f"📋 {h_am} vs {a_am} አሰላለፍ ዝግጁ ነው")
+
+
+def _fetch_fb_deep_stats(brand="media", limit=20):
+    """Fetch deep Facebook Page stats: followers, post-by-post reactions/comments/shares, video vs photo breakdown, top 3."""
+    pid = BRANDS[brand]["fb_id"]
+    if not fb_enabled(brand):
+        return None
+    out = {"brand": brand, "name": brand_label(brand), "followers": 0, "posts": 0, "reactions": 0, "comments": 0, "shares": 0,
+           "video_n": 0, "photo_n": 0, "top": []}
+    try:
+        info = _fb_request("GET", pid, params={"fields": "followers_count,fan_count"}, brand=brand)
+        out["followers"] = int(info.get("followers_count") or info.get("fan_count") or 0)
+    except Exception:
+        pass
+    try:
+        res = _fb_request(
+            "GET",
+            f"{pid}/posts",
+            params={
+                "fields": "id,message,created_time,shares,attachments{media_type},reactions.summary(total_count),comments.summary(total_count)",
+                "limit": limit,
+            },
+            brand=brand,
+        )
+        rows = []
+        for p in (res.get("data") or []):
+            rx = int(((p.get("reactions") or {}).get("summary") or {}).get("total_count") or 0)
+            cm = int(((p.get("comments") or {}).get("summary") or {}).get("total_count") or 0)
+            sh = int((p.get("shares") or {}).get("count") or 0)
+            mtype = ""
+            atts = ((p.get("attachments") or {}).get("data") or [])
+            if atts:
+                mtype = str(atts[0].get("media_type") or "").lower()
+            if "video" in mtype:
+                out["video_n"] += 1
+            else:
+                out["photo_n"] += 1
+            eng = rx + cm * 2 + sh * 3
+            msg = (p.get("message") or "").replace("\n", " ").strip()[:55]
+            rows.append({"msg": msg or "(ፖስት)", "rx": rx, "cm": cm, "sh": sh, "eng": eng, "type": "🎬" if "video" in mtype else "🖼️"})
+            out["reactions"] += rx
+            out["comments"] += cm
+            out["shares"] += sh
+        out["posts"] = len(rows)
+        rows.sort(key=lambda x: x["eng"], reverse=True)
+        out["top"] = rows[:3]
+    except Exception as e:
+        out["err"] = short_reason(e, 90)
+    return out
+
+
+@bot.message_handler(commands=["deep_analytics", "report"])
+@private_owner_only
+def cmd_deep_analytics(message):
+    chat_id = message.chat.id
+    ack = bot.send_message(chat_id, "📊 የ Facebook ሙሉ አናሌቲክስ (Followers, Reactions, Comments, Shares & Top Posts) እየሰበሰብኩ ነው...")
+    lines = ["📊 *የሰከላ ሙሉ አናሌቲክስ (የመጨረሻ 20 ፖስቶች)*\n"]
+    for br in ("media", "sport"):
+        st = _fetch_fb_deep_stats(br, limit=20)
+        if not st:
+            lines.append(f"• {brand_label(br)}: Facebook አልተገናኘም")
+            continue
+        tot_eng = st["reactions"] + st["comments"] + st["shares"]
+        lines.append(
+            f"*{st['name']}*\n"
+            f"👥 Followers: *{st['followers']}*\n"
+            f"📝 የተተነተኑ ፖስቶች: *{st['posts']}* (🖼️ {st['photo_n']} | 🎬 {st['video_n']})\n"
+            f"❤️ Reactions: *{st['reactions']}* | 💬 Comments: *{st['comments']}* | 🔁 Shares: *{st['shares']}* (ጠቅላላ: *{tot_eng}*)\n"
+        )
+        if st.get("top"):
+            lines.append("🔥 *ምርጥ 3 ፖስቶች:*")
+            for idx, t in enumerate(st["top"], 1):
+                lines.append(f"  {idx}. {t['type']} {t['msg']}…\n     ❤️ {t['rx']} | 💬 {t['cm']} | 🔁 {t['sh']}")
+        if st.get("err"):
+            lines.append(f"⚠️ {st['err']}")
+        lines.append("")
+    lines.append("💡 _ለተጨማሪ እድገት፡ Top 3 ላይ ያሉትን ርዕሶች አይተን Reels ቪዲዮ እና ኮሜንት-ጋባዥ ጥያቄ እንጨምር!_")
+    try:
+        bot.edit_message_text("\n".join(lines), chat_id, ack.message_id, parse_mode="Markdown")
+    except Exception:
+        bot.send_message(chat_id, "\n".join(lines), parse_mode="Markdown")
 
 
 @bot.message_handler(commands=["analytics", "fb_status"])
