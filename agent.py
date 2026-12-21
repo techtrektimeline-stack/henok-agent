@@ -1474,6 +1474,10 @@ def show_categories(chat_id, mode):
 UNVERIFIED_SOURCE = "ሰከላ ሚዲያ ዴስክ (በማረጋገጥ ላይ)"
 
 NEWSROOM_SYSTEM = (
+    "STRICT AMHARIC QUALITY LOCK (FIRST DRAFT MUST SCORE 9/10): Write ONLY crisp, natural Addis Ababa broadcast Amharic "
+    "(ETV, Fana, BBC Amharic standard). Avoid word-for-word English sentence structure, awkward passive phrasing, redundant filler, "
+    "and broken verb-subject agreement. Always use smooth Amharic prepositions (በ, ለ, ከ, የ). NEVER invent numbers, quotes, or facts "
+    "absent from the provided notes.\n"
     "You are the senior Amharic editor of 'ሰከላ ሚዲያ (Sekela Media)', 'ሰከላ ስፖርት (Sekela Sport)', 'ሰከላ ኮፊ ታይም', "
     "and 'ሰከላ በጎ'. You THINK in Amharic and write with Sekela's own distinctive, authoritative, vivid Addis Ababa "
     "journalistic voice - combining the warmth and clarity of Zehabesha, Gursha, Getu Temesgen and Tikvah.\n"
@@ -6224,6 +6228,8 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
             _ed_ok, _ed_why, _am_sc, _v_sc = henok_editor_review(d, topic, facts, brand, extra_images=best_extra_imgs)
             if _ed_ok:
                 _auto_publish_news(d, brand, _am_sc, _v_sc)
+                if not _auto_post_enabled.get("reels", False):
+                    threading.Thread(target=_auto_build_reel_draft_for_approval, args=(dict(d), brand, story), daemon=True).start()
             else:
                 present_draft(OWNER_ID, "ሰበር ዜና", d,
                               f"{hdr}\n⚠️ ዋና አዘጋጅ ራሱ አልለቀቀውም ({_ed_why}) — አይተህ አጽድቅ", start)
@@ -6625,6 +6631,61 @@ def compose_news_reel(d, facts=""):
             return None, 0.0, script_text, f"ffmpeg reel failed: {(r_out.stderr or '')[-160:]}"
         with open(out_mp4, "rb") as vf:
             return vf.read(), dur, script_text, ""
+
+
+_auto_reel_daily = {"date": "", "count": 0}
+AUTO_REEL_DRAFT_MAX_PER_DAY = int(os.environ.get("AUTO_REEL_DRAFT_MAX_PER_DAY", "4"))
+
+
+def _is_reel_worthy_story(story, d, brand):
+    """Pick only top/viral stories worth turning into a 9:16 Reel video for Henok's approval."""
+    imp = int((story or {}).get("importance") or 0)
+    origin = str((story or {}).get("origin") or "").lower()
+    if origin == "social" or imp >= 6:
+        return True
+    hl = str(d.get("headline") or "").lower()
+    big_kw = ("ሰበር", "ውጤት", "ድል", "አርሰናል", "ሊቨርፑል", "ማንቸስተር", "ሪያል", "ባርሴሎና", "ዋልያ", "ኢትዮጵያ", "አዲስ አበባ", "ብር", "ነዳጅ", "ባንክ", "ዝውውር", "ቲክቶክ", "ጉርሻ")
+    return any(k in hl for k in big_kw)
+
+
+def _auto_build_reel_draft_for_approval(d, brand, story=None):
+    """Automatically build a 9:16 Reel for top stories and send it to Henok for publish approval."""
+    if not (_edge_tts_available() and get_ffmpeg()):
+        return
+    today = addis_now().strftime("%Y-%m-%d")
+    if _auto_reel_daily["date"] != today:
+        _auto_reel_daily.update(date=today, count=0)
+    if _auto_reel_daily["count"] >= AUTO_REEL_DRAFT_MAX_PER_DAY:
+        return
+    if not _is_reel_worthy_story(story, d, brand):
+        return
+    _auto_reel_daily["count"] += 1
+    did = uuid.uuid4().hex[:10]
+    with state_lock:
+        drafts[did] = dict(d)
+        drafts[did]["ts"] = time.time()
+    mp4_bytes, dur, script_txt, err = compose_news_reel(d, d.get("facts", ""))
+    if not mp4_bytes:
+        log.info("auto reel draft skipped: %s", err)
+        return
+    with state_lock:
+        if did in drafts:
+            drafts[did]["reel_video"] = mp4_bytes
+    kb = types.InlineKeyboardMarkup()
+    kb.add(
+        types.InlineKeyboardButton("🚀 ሪሉን TG + FB Reels ላይ ልቀቅ", callback_data=f"rvp:{did}"),
+        types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"no:{did}"),
+    )
+    try:
+        bot.send_video(
+            OWNER_ID,
+            io.BytesIO(mp4_bytes),
+            caption=f"🎬 *ለፈቃድህ የተዘጋጀ 9:16 Reel ({dur:.1f} ሰከንድ)*\n🔴 {d['headline']}\n\nአይተህ ከተመቸህ ከታች ያለውን ቁልፍ ተጫን (ለ TikTokም አውርደህ መልቀቅ ትችላለህ)!",
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+    except Exception as e:
+        log.warning("auto reel draft send failed: %s", short_reason(e, 80))
 
 
 def build_and_send_reel_for_draft(chat_id, did):
@@ -7229,9 +7290,9 @@ def find_match_photo(m, scorer="", scorer_club=""):
     if hit and time.time() - hit[0] < 2 * 3600:
         return hit[1]
     club = scorer_club or ""
-    query = f"{scorer} {club}".strip() if scorer else f"{m.get('home', '')} {m.get('away', '')} match".strip()
+    query = f"{scorer} {club} goal celebration".strip() if scorer else f"{m.get('home', '')} vs {m.get('away', '')} goal celebration".strip()
     query = _fold_ascii(query)
-    match_q = _fold_ascii(f"{m.get('home', '')} {m.get('away', '')} match".strip())
+    match_q = _fold_ascii(f"{m.get('home', '')} vs {m.get('away', '')} match action".strip())
     ex = ThreadPoolExecutor(max_workers=4)
     try:
         f_espn = ex.submit(_espn_summary_photos, m) if (m.get("id") and m.get("league")) else None
@@ -7683,7 +7744,8 @@ def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", l
     tags = " ".join(build_tags("sport", (LEAGUE_TAGS.get(m["league"], "") + " " + tags_extra).strip(), headline)) if m else \
         " ".join(build_tags("sport", tags_extra, headline))
     if kind == "goal" and m:
-        post = f"⚽ {m['home_score']} - {m['away_score']} | {headline}\n\n{brand_footer('sport')}\n\n{tags}"
+        _hs, _as = m.get("hs", 0), m.get("as", 0)
+        post = f"⚽ {_hs} - {_as} | {headline}\n\n{brand_footer('sport')}\n\n{tags}"
     else:
         post = f"🔴 {headline}\n\n{body}\n\n{brand_footer('sport')}\n\n{tags}"
     _sc_who, _sc_club = _latest_scorer(m) if m else ("", "")
@@ -7701,6 +7763,65 @@ def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", l
     else:
         present_draft(OWNER_ID, "", d, header + " ዝግጁ ነው")
     _sport_daily["count"] += 1
+
+
+
+def compose_matchday_card(by_league, label="የዛሬ", date_str="", width=1080, height=1350):
+    """Clean 1080x1350 League-Grouped Fixture Schedule Poster (EAT times, zero text clutter)."""
+    if not PIL_OK or not by_league:
+        return None
+    eth_path = find_ethiopic_font()
+    if not eth_path:
+        return None
+    try:
+        W, H = width, height
+        canvas = Image.new("RGB", (W, H), (14, 18, 24))
+        draw = ImageDraw.Draw(canvas)
+        # Header band
+        draw.rectangle([0, 0, W, 178], fill=(0, 110, 68))
+        draw.rectangle([0, 172, W, 180], fill=(255, 255, 255))
+        f_title = ImageFont.truetype(eth_path, 48)
+        f_sub = _latin_font(28)
+        draw.text((52, 38), f"📅 {label} ጨዋታዎች", font=f_title, fill=(255, 255, 255))
+        draw.text((54, 112), f"{date_str}  •  EAST AFRICA TIME (EAT)", font=f_sub, fill=(225, 245, 235))
+
+        total_rows = sum(1 + len(v) for v in by_league.values())
+        avail_h = H - 290
+        row_h = max(46, min(68, avail_h // max(1, total_rows)))
+        lg_fs = max(24, min(32, int(row_h * 0.56)))
+        m_fs = max(22, min(30, int(row_h * 0.50)))
+        f_lg = ImageFont.truetype(eth_path, lg_fs)
+        f_match = ImageFont.truetype(eth_path, m_fs)
+        f_time = _latin_font(max(20, min(28, int(row_h * 0.48))))
+
+        y = 202
+        for lg, items in by_league.items():
+            if y + row_h > H - 96:
+                break
+            draw.rounded_rectangle([42, y, W - 42, y + row_h - 6], radius=10, fill=(26, 48, 40))
+            draw.text((62, y + max(4, (row_h - lg_fs) // 2 - 4)), f"🏆 {LEAGUE_AM.get(lg, lg)}", font=f_lg, fill=(130, 240, 180))
+            y += row_h
+            for idx, m in enumerate(items):
+                if y + row_h > H - 96:
+                    break
+                bg = (24, 30, 40) if idx % 2 == 0 else (20, 25, 34)
+                draw.rounded_rectangle([42, y, W - 42, y + row_h - 6], radius=8, fill=bg)
+                h_am, a_am = match_teams_am(m["home"], m["away"])
+                t_str = fmt_eat(m["kickoff"])
+                draw.rounded_rectangle([58, y + 6, 200, y + row_h - 12], radius=8, fill=(200, 16, 46))
+                draw.text((70, y + max(6, (row_h - m_fs) // 2 - 4)), t_str[:10], font=f_time, fill=(255, 255, 255))
+                draw.text((222, y + max(5, (row_h - m_fs) // 2 - 4)), f"{h_am}  vs  {a_am}", font=f_match, fill=(242, 245, 250))
+                y += row_h
+
+        draw.rectangle([0, H - 84, W, H], fill=(10, 13, 18))
+        f_foot = ImageFont.truetype(eth_path, 28)
+        draw.text((52, H - 58), "ሰከላ ስፖርት  •  @SekelaSportET", font=f_foot, fill=(190, 200, 210))
+        buf = io.BytesIO()
+        canvas.save(buf, "JPEG", quality=92)
+        return buf.getvalue()
+    except Exception as e:
+        log.warning("compose_matchday_card failed: %s", short_reason(e, 90))
+        return None
 
 
 def build_matchday(day_offset=0, force=False):
@@ -7727,7 +7848,19 @@ def build_matchday(day_offset=0, force=False):
     headline = f"{label} ጨዋታዎች በኢትዮጵያ ሰዓት"
     body = (f"📅 {WEEKDAY_AM[eat.weekday()]} {eat.strftime('%d %b')} — {label} ጨዋታዎች\n\n" + "\n".join(lines).strip() +
             "\n\n⏰ ሰዓቱ በምስራቅ አፍሪካ ሰዓት (EAT) ነው።")
-    push_sport_alert("md", None, headline, body, tags_extra="#MatchDay #የዛሬጨዋታ #እግርኳስ")
+    md_card = compose_matchday_card(by_league, label, f"{WEEKDAY_AM[eat.weekday()]} {eat.strftime('%d %b')}")
+    tags = " ".join(build_tags("sport", "#MatchDay #የዛሬጨዋታ #እግርኳስ", headline))
+    post = f"📅 {headline}\n\n{body}\n\n{brand_footer('sport')}\n\n{tags}"
+    d_md = {
+        "post": post, "headline": headline, "image": md_card, "bg": md_card, "card": bool(md_card),
+        "sources": [("ESPN", "https://www.espn.com/soccer/")], "brand": "sport", "pkg": {}, "facts": "",
+        "real": bool(md_card), "unverified": False, "fixed": True, "text_only": md_card is None,
+        "topic": "lineup",
+    }
+    if SPORT_AUTO_POST:
+        _auto_publish_sport(d_md, f"📅 {label} ጨዋታዎች")
+    else:
+        present_draft(OWNER_ID, "", d_md, f"📅 {label} ጨዋታዎች ዝግጁ ነው")
     return True
 
 
