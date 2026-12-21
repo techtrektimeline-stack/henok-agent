@@ -5077,19 +5077,77 @@ def _seen_prune():
     _seen_items[:] = [i for i in _seen_items if now - i["ts"] < SEEN_TTL]
 
 
+def _norm_prefix(text, n=44):
+    s = re.sub(r"[^\w\u1200-\u137f]+", " ", (text or "").lower()).strip()
+    return s[:n]
+
+
 def is_seen(text):
     keys = story_keys(text)
     raw = re.sub(r"\s+", " ", (text or "").lower()).strip()[:120]
+    pref = _norm_prefix(text, 44)
     with _seen_lock:
         _seen_load()
         _seen_prune()
         if len(keys) < 2:
             return bool(raw) and any(it.get("raw") == raw for it in _seen_items)
         for it in _seen_items:
+            it_raw = it.get("raw") or ""
+            if pref and len(pref) >= 18 and _norm_prefix(it_raw, 44) == pref:
+                return True
             ik = set(it["keys"])
             shared = keys & ik
-            if len(shared) >= 4 or (len(shared) >= 3 and len(shared) / max(1, min(len(keys), len(ik))) >= 0.6):
+            ratio = len(shared) / max(1, min(len(keys), len(ik)))
+            if len(shared) >= 3 or (len(shared) >= 2 and ratio >= 0.50):
                 return True
+    return False
+
+
+def _is_duplicate_story(headline, topic="", brand=None, window_hours=48):
+    """Strict duplicate gate across published posts, recent drafts, and _seen_items."""
+    cutoff = time.time() - window_hours * 3600
+    h_keys = story_keys(headline)
+    t_keys = story_keys(topic) if topic else set()
+    comb_keys = h_keys | t_keys
+    h_pref = _norm_prefix(headline, 40)
+    if not comb_keys and not h_pref:
+        return False
+
+    def _matches(other_text):
+        if not other_text:
+            return False
+        o_pref = _norm_prefix(other_text, 40)
+        if h_pref and len(h_pref) >= 16 and o_pref == h_pref:
+            return True
+        ok = story_keys(other_text)
+        if not ok:
+            return False
+        for kset in (h_keys, comb_keys):
+            if len(kset) < 2:
+                continue
+            shared = kset & ok
+            ratio = len(shared) / max(1, min(len(kset), len(ok)))
+            if len(shared) >= 3 or (len(shared) >= 2 and ratio >= 0.55):
+                return True
+        return False
+
+    with state_lock:
+        for p in list(published.values())[-80:]:
+            if p.get("ts", 0) < cutoff:
+                continue
+            if brand and p.get("brand") and p.get("brand") != brand:
+                continue
+            if _matches(f"{p.get('headline', '')} {p.get('topic', '')}"):
+                return True
+        for dr in list(drafts.values())[-60:]:
+            if dr.get("ts", 0) < cutoff:
+                continue
+            if brand and dr.get("brand") and dr.get("brand") != brand:
+                continue
+            if _matches(f"{dr.get('headline', '')}"):
+                return True
+    if headline and is_seen(headline):
+        return True
     return False
 
 
@@ -5224,7 +5282,8 @@ ETH_TG_CHANNELS = os.environ.get(
 )
 SPORT_TG_CHANNELS = os.environ.get(
     "SPORT_TG_CHANNELS",
-    "tikvahethsport,ethiosport,soccerethiopia,433,FabrizioRomano,Arsenal_Ethiopia,ManUtd_Ethiopia,Ethiopian_Football,gurshasport,BishoftuSport"
+    "tikvahethsport,tikvahsportimage,ebcsport,ethiosport,soccerethiopia,433,FabrizioRomano,"
+    "Arsenal_Ethiopia,ManUtd_Ethiopia,Ethiopian_Football,gurshasport,BishoftuSport,sporttenet,sportasir"
 )
 
 
@@ -6740,6 +6799,9 @@ def publish_reel_from_draft(chat_id, did):
 
 
 def _auto_publish_news(d, brand, am_sc, v_sc):
+    if _is_duplicate_story(d.get("headline", ""), d.get("facts", "")[:220], brand=brand):
+        log.info("auto-publish blocked duplicate: %s", (d.get("headline") or "")[:60])
+        return False
     pid = uuid.uuid4().hex[:10]
     tg_ok, fb_ok = False, False
     tg_err, fb_err = "", ""
@@ -6787,6 +6849,8 @@ def _auto_publish_news(d, brand, am_sc, v_sc):
     prune(published, 60)
     if tg_ok or fb_ok:
         _last_auto_post_ts[brand] = time.time()
+        if d.get("headline"):
+            mark_seen(d["headline"])
     status = []
     if tg_ok:
         status.append(f"Telegram ({BRANDS[brand]['tg']})")
@@ -7766,8 +7830,65 @@ def _push_sport_alert_impl(kind, m, headline, body, card_title=None, line1="", l
 
 
 
-def compose_matchday_card(by_league, label="የዛሬ", date_str="", width=1080, height=1350):
-    """Clean 1080x1350 League-Grouped Fixture Schedule Poster (EAT times, zero text clutter)."""
+def _eat_period_time(ko):
+    """Returns (period_am, hh_mm) in Ethiopian local style e.g. ('ቀን', '11:00') or ('ማታ', '01:30')."""
+    eat = ko.astimezone(timezone(timedelta(hours=3)))
+    h = eat.hour
+    # Ethiopian clock: 6:00 AM EAT = 12:00 ጠዋት, 7:00 AM = 1:00 ጠዋት, etc.
+    et_h = ((h - 6) % 12) or 12
+    mm = f"{eat.minute:02d}"
+    if 6 <= h < 12:
+        period = "ጠዋት"
+    elif 12 <= h < 18:
+        period = "ቀን"
+    elif 18 <= h < 23:
+        period = "ማታ"
+    else:
+        period = "ሌሊት"
+    return period, f"{et_h:02d}:{mm}"
+
+
+def _league_accent(lg):
+    return {
+        "eng.1": ((90, 22, 138), "EPL"),
+        "uefa.champions": ((18, 42, 128), "UCL"),
+        "uefa.europa": ((210, 96, 18), "UEL"),
+        "esp.1": ((196, 36, 46), "LALIGA"),
+        "ita.1": ((0, 108, 168), "SERIE A"),
+        "ger.1": ((188, 22, 34), "BUNDES"),
+        "fra.1": ((24, 62, 140), "LIGUE 1"),
+    }.get(lg, ((0, 110, 68), "FOOTBALL"))
+
+
+def _sport_backdrop(bg_bytes, W, H):
+    """Full-bleed real player celebration/action background with dark lower gradient."""
+    if bg_bytes:
+        try:
+            raw = Image.open(io.BytesIO(bg_bytes)).convert("RGB")
+            base = _smart_cover(raw, W, H)
+        except Exception:
+            base = Image.new("RGB", (W, H), (16, 18, 28))
+    else:
+        # Subtle stadium-dark gradient if no real photo was reachable
+        base = Image.new("RGB", (W, H), (16, 18, 28))
+        gd = ImageDraw.Draw(base)
+        for yy in range(H):
+            t = yy / float(H)
+            gd.line([(0, yy), (W, yy)], fill=(int(18 + 20 * (1 - t)), int(22 + 12 * (1 - t)), int(34 + 28 * (1 - t))))
+    # Apply subtle bottom vignette so the glass panel pops cleanly
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    for yy in range(int(H * 0.42), H):
+        t = (yy - H * 0.42) / (H * 0.58)
+        alpha = int(min(210, 220 * (t ** 1.35)))
+        od.line([(0, yy), (W, yy)], fill=(8, 10, 16, alpha))
+    return Image.alpha_composite(base.convert("RGBA"), overlay)
+
+
+def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=None, mode="fixtures", width=1080, height=1350):
+    """Sport Ten (ስፖርት አስር) inspired 1080x1350 fixture/results poster:
+    Full-bleed real player photo, sleek dark translucent glass card floating at bottom,
+    real ESPN club crests, Amharic date & bold EAT time/score."""
     if not PIL_OK or not by_league:
         return None
     eth_path = find_ethiopic_font()
@@ -7775,49 +7896,139 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", width=1080,
         return None
     try:
         W, H = width, height
-        canvas = Image.new("RGB", (W, H), (14, 18, 24))
-        draw = ImageDraw.Draw(canvas)
-        # Header band
-        draw.rectangle([0, 0, W, 178], fill=(0, 110, 68))
-        draw.rectangle([0, 172, W, 180], fill=(255, 255, 255))
-        f_title = ImageFont.truetype(eth_path, 48)
-        f_sub = _latin_font(28)
-        draw.text((52, 38), f"📅 {label} ጨዋታዎች", font=f_title, fill=(255, 255, 255))
-        draw.text((54, 112), f"{date_str}  •  EAST AFRICA TIME (EAT)", font=f_sub, fill=(225, 245, 235))
-
-        total_rows = sum(1 + len(v) for v in by_league.values())
-        avail_h = H - 290
-        row_h = max(46, min(68, avail_h // max(1, total_rows)))
-        lg_fs = max(24, min(32, int(row_h * 0.56)))
-        m_fs = max(22, min(30, int(row_h * 0.50)))
-        f_lg = ImageFont.truetype(eth_path, lg_fs)
-        f_match = ImageFont.truetype(eth_path, m_fs)
-        f_time = _latin_font(max(20, min(28, int(row_h * 0.48))))
-
-        y = 202
+        # Flatten matches while remembering primary league for header badge
+        primary_lg = max(by_league.keys(), key=lambda k: len(by_league[k]))
+        flat = []
         for lg, items in by_league.items():
-            if y + row_h > H - 96:
-                break
-            draw.rounded_rectangle([42, y, W - 42, y + row_h - 6], radius=10, fill=(26, 48, 40))
-            draw.text((62, y + max(4, (row_h - lg_fs) // 2 - 4)), f"🏆 {LEAGUE_AM.get(lg, lg)}", font=f_lg, fill=(130, 240, 180))
-            y += row_h
-            for idx, m in enumerate(items):
-                if y + row_h > H - 96:
-                    break
-                bg = (24, 30, 40) if idx % 2 == 0 else (20, 25, 34)
-                draw.rounded_rectangle([42, y, W - 42, y + row_h - 6], radius=8, fill=bg)
-                h_am, a_am = match_teams_am(m["home"], m["away"])
-                t_str = fmt_eat(m["kickoff"])
-                draw.rounded_rectangle([58, y + 6, 200, y + row_h - 12], radius=8, fill=(200, 16, 46))
-                draw.text((70, y + max(6, (row_h - m_fs) // 2 - 4)), t_str[:10], font=f_time, fill=(255, 255, 255))
-                draw.text((222, y + max(5, (row_h - m_fs) // 2 - 4)), f"{h_am}  vs  {a_am}", font=f_match, fill=(242, 245, 250))
-                y += row_h
+            for m in items:
+                flat.append((lg, m))
+        # Cap card rows cleanly so text stays large, crisp, and mobile-readable
+        flat = flat[:8]
+        n = len(flat)
+        if n == 0:
+            return None
 
-        draw.rectangle([0, H - 84, W, H], fill=(10, 13, 18))
-        f_foot = ImageFont.truetype(eth_path, 28)
-        draw.text((52, H - 58), "ሰከላ ስፖርት  •  @SekelaSportET", font=f_foot, fill=(190, 200, 210))
+        canvas = _sport_backdrop(bg_bytes, W, H)
+        draw = ImageDraw.Draw(canvas, "RGBA")
+
+        # Corner brand pills (minimalist, clean, zero clutter)
+        f_pill = ImageFont.truetype(eth_path, 22)
+        f_pill_en = _latin_font(22)
+        draw.rounded_rectangle([34, 32, 178, 76], radius=14, fill=(10, 12, 20, 175), outline=(255, 255, 255, 90), width=1)
+        draw.text((52, 40), "ሰከላ ስፖርት", font=f_pill, fill=(255, 255, 255, 245))
+        draw.rounded_rectangle([W - 224, 32, W - 34, 76], radius=14, fill=(10, 12, 20, 185), outline=(255, 255, 255, 80), width=1)
+        draw.text((W - 208, 41), "@SekelaSportET", font=f_pill_en, fill=(255, 255, 255, 245))
+
+        # Dynamic glass card sizing (sits cleanly near bottom, players remain visible above)
+        row_h = 108 if n <= 2 else (94 if n <= 4 else (80 if n <= 6 else 70))
+        crest_sz = 60 if n <= 4 else (52 if n <= 6 else 44)
+        card_top_pad = 66
+        card_bot_pad = 26
+        card_h = card_top_pad + n * row_h + card_bot_pad
+        card_bottom = H - 38
+        card_top = max(int(H * 0.34), card_bottom - card_h)
+        card_l, card_r = 44, W - 44
+
+        # Glass rounded card shadow + translucent dark body
+        draw.rounded_rectangle([card_l - 3, card_top + 6, card_r + 3, card_bottom + 6], radius=30, fill=(0, 0, 0, 120))
+        draw.rounded_rectangle([card_l, card_top, card_r, card_bottom], radius=28,
+                               fill=(16, 15, 26, 224), outline=(190, 180, 225, 130), width=2)
+
+        # Overlapping league accent badge at top center of glass card
+        lg_color, lg_code = _league_accent(primary_lg)
+        badge_r = 34
+        cx = W // 2
+        cy = card_top
+        draw.ellipse([cx - badge_r - 3, cy - badge_r - 3, cx + badge_r + 3, cy + badge_r + 3],
+                     fill=(245, 245, 255, 240))
+        draw.ellipse([cx - badge_r, cy - badge_r, cx + badge_r, cy + badge_r],
+                     fill=(*lg_color, 255))
+        f_lgb = _latin_font(17 if len(lg_code) <= 4 else 14)
+        bb = draw.textbbox((0, 0), lg_code, font=f_lgb)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        draw.text((cx - tw // 2, cy - th // 2 - 2), lg_code, font=f_lgb, fill=(255, 255, 255, 255))
+
+        # Centered Amharic Date header inside glass card
+        f_date = ImageFont.truetype(eth_path, 30)
+        d_txt = date_str or label
+        db = draw.textbbox((0, 0), d_txt, font=f_date)
+        draw.text((cx - (db[2] - db[0]) // 2, card_top + 38), d_txt, font=f_date, fill=(255, 255, 255, 250))
+
+        # Fonts for rows
+        name_fs = 28 if n <= 4 else (24 if n <= 6 else 22)
+        time_fs = 34 if n <= 4 else (28 if n <= 6 else 25)
+        score_fs = 44 if n <= 4 else (36 if n <= 6 else 30)
+        f_name = ImageFont.truetype(eth_path, name_fs)
+        f_time_am = ImageFont.truetype(eth_path, int(time_fs * 0.86))
+        f_time_num = _latin_font(time_fs)
+        f_score = _latin_font(score_fs)
+
+        y = card_top + card_top_pad + 10
+        crest_offset = 148 if mode == "fixtures" else 112
+        for idx, (lg, m) in enumerate(flat):
+            ry_mid = y + row_h // 2
+            h_am, a_am = match_teams_am(m["home"], m["away"])
+            # Shorten ultra-long club names cleanly
+            h_am = h_am[:12]
+            a_am = a_am[:12]
+
+            # Real official ESPN crests (fallback cleanly to team monogram circle if missing)
+            h_url = m.get("home_logo") or (f"https://a.espncdn.com/i/teamlogos/soccer/500/{m['home_id']}.png" if m.get("home_id") else "")
+            a_url = m.get("away_logo") or (f"https://a.espncdn.com/i/teamlogos/soccer/500/{m['away_id']}.png" if m.get("away_id") else "")
+            h_im = _fetch_crest(h_url)
+            a_im = _fetch_crest(a_url)
+
+            def _paste_crest(im, px, py, fallback_txt):
+                if im is not None:
+                    ic = im.copy()
+                    ic.thumbnail((crest_sz, crest_sz), Image.LANCZOS)
+                    canvas.alpha_composite(ic, (px - ic.width // 2, py - ic.height // 2))
+                else:
+                    r_c = crest_sz // 2 - 2
+                    draw.ellipse([px - r_c, py - r_c, px + r_c, py + r_c], fill=(42, 46, 66, 230), outline=(220, 220, 240, 140), width=1)
+                    ft = _latin_font(max(12, r_c - 6))
+                    fb = draw.textbbox((0, 0), fallback_txt[:2].upper(), font=ft)
+                    draw.text((px - (fb[2] - fb[0]) // 2, py - (fb[3] - fb[1]) // 2 - 2), fallback_txt[:2].upper(), font=ft, fill=(255, 255, 255, 240))
+
+            hx = cx - crest_offset
+            ax = cx + crest_offset
+            _paste_crest(h_im, hx, ry_mid, m.get("home", "H"))
+            _paste_crest(a_im, ax, ry_mid, m.get("away", "A"))
+
+            # Home team name (right-aligned left of crest)
+            hb = draw.textbbox((0, 0), h_am, font=f_name)
+            hw, hh = hb[2] - hb[0], hb[3] - hb[1]
+            draw.text((hx - crest_sz // 2 - 16 - hw, ry_mid - hh // 2 - 3), h_am, font=f_name, fill=(248, 248, 252, 250))
+
+            # Away team name (left-aligned right of crest)
+            ab = draw.textbbox((0, 0), a_am, font=f_name)
+            ah = ab[3] - ab[1]
+            draw.text((ax + crest_sz // 2 + 16, ry_mid - ah // 2 - 3), a_am, font=f_name, fill=(248, 248, 252, 250))
+
+            # Center EAT time or big bold score
+            if mode == "results":
+                sc_txt = f"{int(m.get('hs', 0))} - {int(m.get('as', 0))}"
+                sb = draw.textbbox((0, 0), sc_txt, font=f_score)
+                sw, sh = sb[2] - sb[0], sb[3] - sb[1]
+                draw.text((cx - sw // 2, ry_mid - sh // 2 - 4), sc_txt, font=f_score, fill=(255, 255, 255, 255))
+            else:
+                per, hhmm = _eat_period_time(m["kickoff"])
+                pb = draw.textbbox((0, 0), per, font=f_time_am)
+                nb = draw.textbbox((0, 0), hhmm, font=f_time_num)
+                pw, ph = pb[2] - pb[0], pb[3] - pb[1]
+                nw, nh = nb[2] - nb[0], nb[3] - nb[1]
+                gap = 10
+                tot_w = pw + gap + nw
+                tx0 = cx - tot_w // 2
+                draw.text((tx0, ry_mid - ph // 2 - 2), per, font=f_time_am, fill=(235, 238, 248, 245))
+                draw.text((tx0 + pw + gap, ry_mid - nh // 2 - 3), hhmm, font=f_time_num, fill=(255, 255, 255, 255))
+
+            if idx < n - 1:
+                draw.line([(card_l + 34, y + row_h - 1), (card_r - 34, y + row_h - 1)], fill=(255, 255, 255, 34), width=1)
+            y += row_h
+
         buf = io.BytesIO()
-        canvas.save(buf, "JPEG", quality=92)
+        canvas.convert("RGB").save(buf, "JPEG", quality=93)
         return buf.getvalue()
     except Exception as e:
         log.warning("compose_matchday_card failed: %s", short_reason(e, 90))
@@ -7832,7 +8043,7 @@ def build_matchday(day_offset=0, force=False):
     ms = [m for m in refresh_schedule(force=force)
           if m["kickoff"].astimezone(timezone(timedelta(hours=3))).strftime("%Y-%m-%d") == eat.strftime("%Y-%m-%d")]
     ms.sort(key=lambda m: (not notable_match(m), m["kickoff"]))
-    ms = ms[:14]
+    ms = ms[:12]
     if not ms:
         return False
     _sport_sent.add(key)
@@ -7846,9 +8057,19 @@ def build_matchday(day_offset=0, force=False):
         lines.append("")
     label = "የዛሬ" if day_offset == 0 else "የነገ"
     headline = f"{label} ጨዋታዎች በኢትዮጵያ ሰዓት"
-    body = (f"📅 {WEEKDAY_AM[eat.weekday()]} {eat.strftime('%d %b')} — {label} ጨዋታዎች\n\n" + "\n".join(lines).strip() +
+    date_label = f"{WEEKDAY_AM[eat.weekday()]} • {eat.strftime('%d %b')}"
+    body = (f"📅 {date_label} — {label} ጨዋታዎች\n\n" + "\n".join(lines).strip() +
             "\n\n⏰ ሰዓቱ በምስራቅ አፍሪካ ሰዓት (EAT) ነው።")
-    md_card = compose_matchday_card(by_league, label, f"{WEEKDAY_AM[eat.weekday()]} {eat.strftime('%d %b')}")
+    # Pick featured league for Sport Ten glass card + fetch real player celebration photo
+    top_lg = max(by_league.keys(), key=lambda k: (sum(1 for x in by_league[k] if notable_match(x)), len(by_league[k])))
+    card_dict = {top_lg: by_league[top_lg][:6]}
+    feat_match = next((x for x in by_league[top_lg] if notable_match(x)), by_league[top_lg][0])
+    bg_bytes = None
+    try:
+        bg_bytes = find_match_photo(feat_match)
+    except Exception as _pe:
+        log.info("matchday hero photo skipped: %s", short_reason(_pe, 80))
+    md_card = compose_matchday_card(card_dict, label, date_label, bg_bytes=bg_bytes, mode="fixtures")
     tags = " ".join(build_tags("sport", "#MatchDay #የዛሬጨዋታ #እግርኳስ", headline))
     post = f"📅 {headline}\n\n{body}\n\n{brand_footer('sport')}\n\n{tags}"
     d_md = {
