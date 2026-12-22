@@ -4667,7 +4667,8 @@ def learn_track(d, fb_post_id=None, yt_id=None):
     with _learn_lock:
         L = learn_load()
         L["pending"].append({"brand": d.get("brand", "media"), "topic": draft_topic(d), "headline": (d.get("headline") or "")[:90],
-                             "fb": fb_post_id, "yt": yt_id, "ts": time.time(), "done": False})
+                             "fb": fb_post_id, "yt": yt_id, "ts": time.time(), "done": False,
+                             "length": len(d.get("post") or ""), "question": "?" in (d.get("headline") or "") or "፧" in (d.get("headline") or "")})
         del L["pending"][:-60]
     learn_touch()
 
@@ -4713,6 +4714,10 @@ def learn_collect_performance():
             p["done"], p["score"] = True, float(score)
             L["winners"].append({"brand": p["brand"], "topic": p["topic"], "headline": p["headline"], "score": float(score)})
             L["winners"] = sorted(L["winners"], key=lambda x: -x["score"])[:10]
+            if "length" in p:
+                posts = L.setdefault("posts", [])
+                posts.append({k: p.get(k) for k in ("brand", "ts", "length", "question", "score")})
+                del posts[:-200]
         learn_touch()
     _learn_flags["perf_ts"] = now
 
@@ -4854,6 +4859,92 @@ def learn_restore():
         log.info("learning restore skipped: %s", short_reason(e, 100))
 
 
+# ── Weekly self-review: learn from results, change style only with Henok's approval ──
+SELF_REVIEW_MIN_POSTS = int(os.environ.get("SELF_REVIEW_MIN_POSTS", "15"))
+
+
+def _best_bucket(posts, key):
+    groups = {}
+    for p in posts:
+        groups.setdefault(key(p), []).append(p.get("score") or 0.0)
+    avg = sorted(((sum(v) / len(v), k) for k, v in groups.items() if len(v) >= 4), reverse=True)
+    if len(avg) < 2 or avg[0][0] <= 0 or avg[0][0] < 1.3 * avg[1][0]:
+        return None
+    return avg[0][1]
+
+
+def self_review(brand):
+    """Return (report, rules). No AI call, so it works even when the writer models are down."""
+    with _learn_lock:
+        posts = [p for p in learn_load().get("posts", []) if p.get("brand") == brand]
+    if len(posts) < SELF_REVIEW_MIN_POSTS:
+        return f"ገና በቂ መረጃ የለም ({len(posts)}/{SELF_REVIEW_MIN_POSTS} ፖስት)።", []
+    lines, rules = [], []
+    length = _best_bucket(posts, lambda p: "short" if p["length"] < 400 else ("medium" if p["length"] < 800 else "long"))
+    if length:
+        am, en = {"short": ("አጭር", "under 400"), "medium": ("መካከለኛ", "400 to 800"), "long": ("ረጅም", "over 800")}[length]
+        lines.append(f"• {am} ፖስቶች የተሻለ ሰርተዋል።")
+        rules.append(f"Keep posts {en} characters.")
+    q = _best_bucket(posts, lambda p: bool(p.get("question")))
+    if q is not None:
+        lines.append("• የጥያቄ ርዕስ የተሻለ ሰርቷል።" if q else "• ቀጥተኛ ርዕስ የተሻለ ሰርቷል።")
+        rules.append("Prefer a question headline when the facts allow it." if q else "Use direct statement headlines, not questions.")
+    hour = _best_bucket(posts, lambda p: int(((p["ts"] / 3600) + 3) % 24) // 3 * 3)
+    if hour is not None:
+        lines.append(f"• ምርጥ ሰዓት፦ {hour:02d}:00–{hour + 3:02d}:00 (24 ሰዓት አቆጣጠር)።")
+    return "\n".join(lines) or "ግልጽ ልዩነት ገና አልታየም።", rules
+
+
+def send_self_review(brand):
+    report, rules = self_review(brand)
+    kb = None
+    if rules:
+        with _learn_lock:
+            learn_load().setdefault("proposals", {})[brand] = rules
+        learn_touch(important=True)
+        kb = types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton("✅ ተግብር", callback_data=f"sr:yes:{brand}"),
+               types.InlineKeyboardButton("❌ ይቅር", callback_data=f"sr:no:{brand}"))
+    bot.send_message(OWNER_ID, f"🧠 ሳምንታዊ ግምገማ — {BRANDS[brand]['emoji']} {brand}\n{report}", reply_markup=kb)
+
+
+def maybe_weekly_review():
+    with _learn_lock:
+        L = learn_load()
+        if time.time() - L.get("review_ts", 0) < 7 * 86400:
+            return
+        L["review_ts"] = time.time()
+    learn_touch(important=True)
+    for brand in ("media", "sport"):
+        send_self_review(brand)
+
+
+@bot.message_handler(commands=["review"])
+def cmd_review(message):
+    if message.from_user.id == OWNER_ID:
+        for brand in ("media", "sport"):
+            send_self_review(brand)
+
+
+@bot.callback_query_handler(func=lambda c: (c.data or "").startswith("sr:"))
+def on_self_review(call):
+    if call.from_user.id != OWNER_ID:
+        return
+    _, answer, brand = call.data.split(":")
+    with _learn_lock:
+        L = learn_load()
+        rules = L.get("proposals", {}).pop(brand, [])
+        if answer == "yes" and rules:
+            rid = "auto-" + brand
+            L["rules"] = [r for r in L["rules"] if r["id"] != rid]
+            text = f"For {brand} posts only: " + " ".join(rules)
+            L["rules"].append({"id": rid, "text": text, "rule": text, "topic": None,
+                               "direction": None, "team": None, "ts": time.time()})
+    learn_touch(important=True)
+    bot.answer_callback_query(call.id, "ተተግብሯል ✅" if answer == "yes" and rules else "ተዘግቷል")
+    bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
+
+
 def learn_worker():
     learn_restore()
     last_backup = time.time()
@@ -4864,6 +4955,7 @@ def learn_worker():
                 learn_save()
             if time.time() - _learn_flags["perf_ts"] > 3 * 3600:
                 learn_collect_performance()
+            maybe_weekly_review()
             if _learn_flags["important"] or (_learn_flags["dirty"] and time.time() - last_backup > 12 * 3600):
                 learn_backup()
                 last_backup = time.time()
@@ -6849,6 +6941,7 @@ def _auto_publish_news(d, brand, am_sc, v_sc):
     prune(published, 60)
     if tg_ok or fb_ok:
         _last_auto_post_ts[brand] = time.time()
+        learn_track(d, fb_post_id=fb_pid)
         if d.get("headline"):
             mark_seen(d["headline"])
     status = []
