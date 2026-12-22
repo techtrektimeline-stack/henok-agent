@@ -987,9 +987,10 @@ def get_openrouter_models(force=False):
 
 
 OPENROUTER_FREE_MODELS = [
+    "google/gemma-3-27b-it:free",
     "meta-llama/llama-3.3-70b-instruct:free",
+    "qwen/qwen3-235b-a22b:free",
     "deepseek/deepseek-chat-v3-0324:free",
-    "google/gemini-2.0-flash-exp:free",
     "openrouter/free",
 ]
 
@@ -1015,6 +1016,8 @@ def openrouter_chat(messages, max_tokens=1800, temperature=0.8, models=None):
     cand_models = ordered_openrouter_models(models)
     if _or_no_credits or os.environ.get("OPENROUTER_FREE_ONLY", "0") == "1":
         cand_models = [m for m in cand_models if ":free" in m or m == "openrouter/free"]
+        if not cand_models:
+            cand_models = list(OPENROUTER_FREE_MODELS)
     for model in cand_models:
         try:
             r = requests.post(
@@ -1091,7 +1094,13 @@ def _gemma_api_write(history, user_text, sys_prompt, temperature, max_tokens):
                 log.info("written by Gemma API %s", m)
                 return clean_md(text), f"gemma:{m}"
         except Exception as e:
-            _llm_cooldowns[ck] = time.time() + (900 if "429" in str(e) else 120)
+            _es = str(e)
+            if "403" in _es or "401" in _es or "free tier is not available" in _es.lower() or "api key not valid" in _es.lower():
+                _llm_cooldowns[ck] = time.time() + 21600
+            elif "429" in _es:
+                _llm_cooldowns[ck] = time.time() + 900
+            else:
+                _llm_cooldowns[ck] = time.time() + 120
             log.warning("Gemma API (%s) failed: %s", m, short_reason(e, 90))
     return None
 
@@ -1149,8 +1158,10 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                 log.info("written by Gemini %s (first choice for Amharic)", g_model)
                 return clean_md(g_text), f"gemini:{g_model}"
         except Exception as e:
-            if "401" in str(e) or "API key not valid" in str(e) or "403" in str(e):
-                _gm_dead_until = time.time() + 1800
+            if "free tier is not available" in str(e).lower():
+                _gm_dead_until = time.time() + 21600
+            elif "401" in str(e) or "API key not valid" in str(e) or "403" in str(e):
+                _gm_dead_until = time.time() + 3600
             elif "429" in str(e) or "quota" in str(e).lower():
                 _gm_dead_until = time.time() + 600
             log.warning("Gemini-first failed, using fallback chain: %s", short_reason(e, 100))
@@ -1249,10 +1260,11 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                 else:
                     log.warning("%s (%s) HTTP %s: %s", _env_k, _em, r.status_code, (r.text or "")[:120])
                     if r.status_code in (401, 402):
-                        _llm_cooldowns[_env_k] = _now_ts + 3600
+                        _llm_cooldowns[_env_k] = _now_ts + (21600 if r.status_code == 402 else 3600)
                         break
                     if r.status_code == 429:
-                        _llm_cooldowns[_env_k] = _now_ts + 70
+                        _rt = (r.text or "").lower()
+                        _llm_cooldowns[_env_k] = _now_ts + (21600 if ("1000 api calls / month" in _rt or "trial key" in _rt) else 70)
                         break
             except Exception as e:
                 log.warning("%s (%s) failed: %s", _env_k, _em, short_reason(e, 70))
@@ -1277,7 +1289,8 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                         _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 3600
                         break
                     if r.status_code == 429:
-                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 120
+                        _crt = (r.text or "").lower()
+                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + (1800 if ("10,000 neurons" in _crt or "daily free allocation" in _crt) else 120)
                         break
             except Exception as e:
                 log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
@@ -1286,7 +1299,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
     if text:
         log.info("written by OpenRouter %s", model)
         return clean_md(text), f"openrouter:{model}"
-    if allow_gemini:
+    if allow_gemini and time.time() >= _gm_dead_until:
         contents = [{"role": r, "parts": [{"text": t}]} for r, t in history]
         contents.append({"role": "user", "parts": [{"text": user_text}]})
         try:
@@ -1295,6 +1308,13 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
             log.info("written by Gemini %s (fallback)", gmodel)
             return clean_md(text), f"gemini:{gmodel}"
         except Exception as e:
+            _es = str(e)
+            if "free tier is not available" in _es.lower():
+                _gm_dead_until = time.time() + 21600
+            elif "401" in _es or "403" in _es or "api key not valid" in _es.lower():
+                _gm_dead_until = time.time() + 3600
+            elif "429" in _es:
+                _gm_dead_until = time.time() + 600
             log.error("Gemini fallback failed too: %s", e)
         _gm4 = _gemma_api_write(history, user_text, sys_prompt, temperature, max_tokens)
         if _gm4:
