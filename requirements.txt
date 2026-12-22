@@ -1,5 +1,6 @@
 pyTelegramBotAPI
 requests
 Pillow
-imageio-ffmpeg
 yt-dlp
+imageio-ffmpeg
+edge-tts
