@@ -784,7 +784,9 @@ _gm_cooldown_until = 0.0
 
 
 def gemini_generate(contents, system=None, grounding=False, temperature=0.8, max_tokens=8192):
-    global _gm_cooldown_until
+    global _gm_cooldown_until, _gm_dead_until
+    if time.time() < _gm_dead_until:
+        raise GeminiError("Gemini disabled for 6h (403/free-tier unavailable)")
     if time.time() < _gm_cooldown_until:
         raise GeminiError("Gemini on brief cooldown (429/quota)")
     if not GEMINI_API_KEY:
@@ -805,9 +807,13 @@ def gemini_generate(contents, system=None, grounding=False, temperature=0.8, max
         except Exception as e:
             last_err = e
             log.warning("Gemini model failed: %s", e)
-            if "HTTP 404" in str(e):
+            es = str(e).lower()
+            if "http 404" in es:
                 _gm_bad.add(model)
-    if grounding and last_err and "HTTP 400" in str(last_err):
+            if "free tier is not available" in es or "http 403" in es or "api key not valid" in es:
+                _gm_dead_until = time.time() + 21600
+                break
+    if grounding and last_err and "HTTP 400" in str(last_err) and time.time() >= _gm_dead_until:
         payload.pop("tools", None)
         for model in gemini_active_models():
             try:
@@ -816,6 +822,10 @@ def gemini_generate(contents, system=None, grounding=False, temperature=0.8, max
                 return text, sources, model
             except Exception as e:
                 last_err = e
+                es = str(e).lower()
+                if "free tier is not available" in es or "http 403" in es or "api key not valid" in es:
+                    _gm_dead_until = time.time() + 21600
+                    break
     _last_ai_error["gm"] = short_reason(last_err, 90)
     if "HTTP 0" in str(last_err) or "HTTP 429" in str(last_err):
         _gm_cooldown_until = time.time() + 90
@@ -844,21 +854,83 @@ RESEARCH_LITE_PROMPT = (
 )
 
 
+def _free_web_research(topic, max_items=6):
+    """Zero-cost research fallback via Google News RSS + DuckDuckGo when Gemini is unavailable."""
+    bullets, sources, seen = [], [], set()
+    q = re.sub(r"\s+", " ", str(topic or "")).strip()[:120]
+    if not q:
+        return "", []
+    for rss_url in (
+        f"https://news.google.com/rss/search?q={quote(q)}+when:2d&hl=en-ET&gl=ET&ceid=ET:en",
+        f"https://news.google.com/rss/search?q={quote(q)}+when:3d&hl=en-US&gl=US&ceid=US:en",
+    ):
+        try:
+            r = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0 (compatible; SekelaResearch/1.0)"}, timeout=8)
+            if not r.ok:
+                continue
+            for m in re.finditer(r"<item>(.*?)</item>", r.text, re.S):
+                blk = m.group(1)
+                tt = re.search(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", blk, re.S)
+                lk = re.search(r"<link>(.*?)</link>", blk, re.S)
+                sr = re.search(r"<source[^>]*>(.*?)</source>", blk, re.S)
+                if not tt:
+                    continue
+                title = html_lib.unescape(tt.group(1)).strip()
+                k = title.lower()[:80]
+                if not title or k in seen:
+                    continue
+                seen.add(k)
+                outlet = html_lib.unescape(sr.group(1)).strip() if sr else "Google News"
+                link = lk.group(1).strip() if lk else ""
+                bullets.append(f"- {title} [{outlet}]")
+                if link:
+                    sources.append((outlet, link))
+                if len(bullets) >= max_items:
+                    break
+        except Exception:
+            pass
+        if len(bullets) >= max_items:
+            break
+    if len(bullets) < 3:
+        try:
+            dr = requests.get(
+                f"https://api.duckduckgo.com/?q={quote(q)}&format=json&no_html=1&skip_disambig=1",
+                headers={"User-Agent": "Mozilla/5.0"}, timeout=6,
+            )
+            if dr.ok:
+                dj = dr.json()
+                if dj.get("AbstractText"):
+                    src_name = dj.get("AbstractSource") or "Web"
+                    bullets.append(f"- {dj['AbstractText'][:280]} [{src_name}]")
+                    if dj.get("AbstractURL"):
+                        sources.append((src_name, dj["AbstractURL"]))
+                for rt in (dj.get("RelatedTopics") or [])[:3]:
+                    if isinstance(rt, dict) and rt.get("Text"):
+                        bullets.append(f"- {rt['Text'][:200]} [Web]")
+        except Exception:
+            pass
+    return "\n".join(bullets[:max_items]), sources[:5]
+
+
 def research(topic, lite=False):
     now_eat = addis_now().strftime("%Y-%m-%d %H:%M")
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     tpl = RESEARCH_LITE_PROMPT if lite else RESEARCH_PROMPT
     prompt = tpl.replace("{topic}", topic).replace("{now_eat}", now_eat).replace("{now_utc}", now_utc)
-    try:
-        text, sources, model = gemini_generate(
-            [{"role": "user", "parts": [{"text": prompt}]}],
-            system="You are a precise news research assistant. Output plain-text English bullet notes only.",
-            grounding=True, temperature=0.3, max_tokens=4096)
-        log.info("research done by Gemini %s (%d sources, lite=%s)", model, len(sources), lite)
-        return clean_md(text), sources
-    except Exception as e:
-        log.warning("research failed (lite=%s): %s", lite, e)
-        return "", []
+    if time.time() >= _gm_dead_until:
+        try:
+            text, sources, model = gemini_generate(
+                [{"role": "user", "parts": [{"text": prompt}]}],
+                system="You are a precise news research assistant. Output plain-text English bullet notes only.",
+                grounding=True, temperature=0.3, max_tokens=4096)
+            log.info("research done by Gemini %s (%d sources, lite=%s)", model, len(sources), lite)
+            return clean_md(text), sources
+        except Exception as e:
+            log.warning("research failed (lite=%s): %s", lite, e)
+    fb_text, fb_sources = _free_web_research(topic)
+    if fb_text:
+        log.info("research done by free RSS/web fallback (%d sources)", len(fb_sources))
+    return fb_text, fb_sources
 
 
 def research_for(topic):
@@ -1234,14 +1306,17 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                         log.warning("Groq (%s) HTTP %s: %s", gm, r.status_code, r.text[:120])
                 except Exception as e:
                     log.warning("Groq (%s) failed: %s", gm, short_reason(e, 70))
-    for _env_k, _ep_url, _ep_models in (
+    _free_eps = [
+        ("MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions", ("mistral-small-latest", "open-mistral-nemo", "ministral-8b-latest")),
+        ("COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1/chat/completions", ("command-a-03-2025", "command-r-plus-08-2024")),
         ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/chat/completions", ("meta/llama-3.3-70b-instruct", "qwen/qwen3-235b-a22b", "openai/gpt-oss-120b")),
         ("SAMBANOVA_API_KEY", "https://api.sambanova.ai/v1/chat/completions", ("Meta-Llama-3.3-70B-Instruct", "Qwen2.5-72B-Instruct")),
-        ("COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1/chat/completions", ("command-a-03-2025", "command-r-plus-08-2024")),
         ("HF_TOKEN", "https://router.huggingface.co/v1/chat/completions", ("meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen2.5-72B-Instruct")),
-        ("MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions", ("mistral-small-latest", "open-mistral-nemo", "ministral-8b-latest")),
         ("CEREBRAS_API_KEY", "https://api.cerebras.ai/v1/chat/completions", ("llama-3.3-70b", "qwen-3-32b", "llama3.1-8b")),
-    ):
+    ]
+    _rot = int(_llm_cooldowns.get("_rot_idx", 0)) % len(_free_eps)
+    _llm_cooldowns["_rot_idx"] = _rot + 1
+    for _env_k, _ep_url, _ep_models in (_free_eps[_rot:] + _free_eps[:_rot]):
         _kval = os.environ.get(_env_k, "").strip()
         if not _kval:
             continue
@@ -1251,7 +1326,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
             try:
                 r = requests.post(_ep_url, headers={"Authorization": f"Bearer {_kval}", "Content-Type": "application/json"},
                                   json={"model": _em, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
-                                  timeout=35)
+                                  timeout=25)
                 if r.status_code == 200:
                     txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
                     if txt.strip():
@@ -1277,7 +1352,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
             try:
                 r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
                                   json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1200)},
-                                  timeout=35)
+                                  timeout=20)
                 if r.status_code == 200:
                     txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
                     if txt.strip():
@@ -1294,6 +1369,9 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                         break
             except Exception as e:
                 log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
+                if "timed out" in str(e).lower() or "timeout" in str(e).lower():
+                    _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 300
+                    break
 
     text, model = openrouter_chat(messages, max_tokens=max_tokens, temperature=temperature, models=models)
     if text:
@@ -2821,8 +2899,20 @@ def _fb_request(method, path, params=None, data=None, files=None, timeout=90, br
     return js
 
 
-def _fb_clean_caption(post):
-    """Remove outbound t.me / facebook.com links & repetitive footer from FB main caption to maximize organic reach."""
+_FB_MEDIA_CTAS = (
+    "💬 እርስዎ በዚህ ጉዳይ ላይ ምን ይላሉ? ሃሳብዎን ከታች ይጻፉልን 👇\n🔔 ትኩስ የኢትዮጵያ መረጃዎች እንዳያመልጥዎ ገጻችንን Follow ያድርጉ!",
+    "🗣️ የእርስዎ እይታ ምንድን ነው? በኮመንት ያጋሩን! ሌሎችም እንዲያዩት Share ያድርጉ 🔁",
+    "📌 ይህ መረጃ ለወዳጆችዎ ይጠቅማል ብለው ካሰቡ Share ያድርጉ! ገጻችንን Follow ማድረግ እንዳይረሱ 🔔",
+)
+_FB_SPORT_CTAS = (
+    "⚽ የእርስዎ ግምት ወይም ሃሳብ ምንድን ነው? ከታች በኮመንት ይጻፉ 👇\n🔔 ለፈጣን የስፖርት ዜና ገጻችንን Follow ያድርጉ!",
+    "🔥 ከጨዋታው እና ከዝውውሩ በስተጀርባ ምን ይሰማዎታል? ሃሳብዎን ያጋሩን 💬 ገጻችንን Follow ያድርጉ!",
+    "🏆 ለስፖርት ወዳጅ ጓደኞችዎ Share ያድርጉት 🔁 ትኩስ ውጤቶች እንዳያመልጥዎ Follow ይበሉ 🔔",
+)
+
+
+def _fb_clean_caption(post, brand="media"):
+    """Remove outbound t.me / facebook.com links & repetitive footer from FB main caption, and add organic engagement CTA."""
     lines = []
     skip_footer = False
     for ln in str(post or "").splitlines():
@@ -2841,7 +2931,12 @@ def _fb_clean_caption(post):
                 lines.append(" ".join(tags))
             continue
         lines.append(ln)
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    body = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if body and "Follow" not in body and "ኮመንት" not in body:
+        ctas = _FB_SPORT_CTAS if brand == "sport" else _FB_MEDIA_CTAS
+        cta = ctas[int(time.time() // 60) % len(ctas)]
+        body = f"{body}\n\n{cta}"
+    return body
 
 
 FB_TG_LINK_COMMENT = os.environ.get("FB_TG_LINK_COMMENT", "0") == "1"   # links hurt reach -> off by default
@@ -2849,7 +2944,7 @@ FB_TG_LINK_COMMENT = os.environ.get("FB_TG_LINK_COMMENT", "0") == "1"   # links 
 
 def fb_publish(post, image_bytes=None, brand="media"):
     pid = BRANDS[brand]["fb_id"]
-    clean_post = _fb_clean_caption(post) or post
+    clean_post = _fb_clean_caption(post, brand=brand) or post
     if image_bytes:
         js = _fb_request("POST", f"{pid}/photos", data={"caption": clean_post, "published": "true"},
                          files={"source": ("sekela-card.jpg", image_bytes, "image/jpeg")}, timeout=120, brand=brand)
@@ -2868,7 +2963,7 @@ def fb_publish(post, image_bytes=None, brand="media"):
 
 def fb_publish_video(video_bytes, caption, brand="media"):
     pid = BRANDS[brand]["fb_id"]
-    clean_post = _fb_clean_caption(caption) or caption
+    clean_post = _fb_clean_caption(caption, brand=brand) or caption
     js = _fb_request(
         "POST",
         f"{pid}/videos",
@@ -6054,16 +6149,50 @@ _BUZZ_SPORT_QUERIES = (
 )
 
 
-def fetch_social_signals(brand="media", max_queries=6):
-    """Fetch live Ethiopian TikTok/YouTube/Creator/Sport buzz signals from Google News Ethiopia RSS (<=8h)."""
+def fetch_social_signals(brand="media", max_queries=8):
+    """Fetch live Ethiopian TikTok/YouTube/X/Facebook/Reddit buzz signals via free RSS (<=10h, 0 AI tokens)."""
     _social_extra = (
-        ["site:x.com Ethiopia OR Addis Ababa", "site:tiktok.com Ethiopia trending", "site:youtube.com Ethiopia breaking news"]
+        [
+            "site:x.com Ethiopia OR Addis Ababa",
+            "site:tiktok.com Ethiopia trending",
+            "site:youtube.com Ethiopia breaking news",
+            "site:facebook.com Ethiopia news OR Addis Ababa",
+        ]
         if brand == "media"
-        else ["site:x.com Ethiopia football OR Premier League Amharic", "site:tiktok.com Ethiopia football"]
+        else [
+            "site:x.com Ethiopia football OR Premier League Amharic",
+            "site:tiktok.com Ethiopia football",
+            "site:youtube.com Ethiopian football highlights",
+        ]
     )
     qs = (list(_BUZZ_MEDIA_QUERIES if brand == "media" else _BUZZ_SPORT_QUERIES) + _social_extra)
     out, seen = [], set()
     now_utc = datetime.now(timezone.utc)
+    if brand == "media":
+        try:
+            rr = requests.get(
+                "https://www.reddit.com/r/Ethiopia/new/.rss",
+                headers={"User-Agent": "Mozilla/5.0 (compatible; SekelaBuzz/2.0)"}, timeout=6,
+            )
+            if rr.ok:
+                for m in re.finditer(r"<entry>(.*?)</entry>", rr.text, re.S):
+                    blk = m.group(1)
+                    tt = re.search(r"<title>(.*?)</title>", blk, re.S)
+                    lk = re.search(r'<link[^>]+href="([^"]+)"', blk)
+                    if not tt:
+                        continue
+                    title = html_lib.unescape(tt.group(1)).strip()[:180]
+                    if not title or title.lower() in seen:
+                        continue
+                    seen.add(title.lower())
+                    out.append({
+                        "title": title, "summary": title, "source": "Reddit r/Ethiopia",
+                        "link": lk.group(1).strip() if lk else "", "age_h": 2.0,
+                    })
+                    if len(out) >= 4:
+                        break
+        except Exception:
+            pass
     for qq in qs[:max_queries]:
         try:
             r = requests.get(
@@ -6100,7 +6229,7 @@ def fetch_social_signals(brand="media", max_queries=6):
                 })
         except Exception:
             pass
-    return out[:12]
+    return out[:14]
 
 
 def detect_ethiopia_social_buzz(items):
@@ -6398,7 +6527,8 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         if _can_auto:
             _ed_ok, _ed_why, _am_sc, _v_sc = henok_editor_review(d, topic, facts, brand, extra_images=best_extra_imgs)
             if _ed_ok:
-                _auto_publish_news(d, brand, _am_sc, _v_sc)
+                if not _auto_publish_news(d, brand, _am_sc, _v_sc):
+                    return "duplicate"
                 if not _auto_post_enabled.get("reels", False):
                     threading.Thread(target=_auto_build_reel_draft_for_approval, args=(dict(d), brand, story), daemon=True).start()
             else:
@@ -6462,8 +6592,8 @@ def _vision_photo_match(img_bytes, headline, lead, topic=""):
     keys = [k for k in (GEMINI_API_KEYS or [GEMINI_API_KEY]) if k]
     if not keys:
         return False, -1, "Gemini API key የለም"
-    if time.time() < _gm_cooldown_until:
-        return False, -1, "Gemini ኮታ በእረፍት ላይ ነው (429)"
+    if time.time() < _gm_dead_until or time.time() < _gm_cooldown_until:
+        return False, -1, "Gemini በእረፍት ላይ ነው (403/429)"
     mime = "image/png" if bytes(img_bytes[:8]).startswith(b"\x89PNG") else "image/jpeg"
     b64 = base64.b64encode(img_bytes).decode("ascii")
     prompt = (
