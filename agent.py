@@ -7605,9 +7605,10 @@ def find_match_photo(m, scorer="", scorer_club=""):
     if hit and time.time() - hit[0] < 2 * 3600:
         return hit[1]
     club = scorer_club or ""
-    query = f"{scorer} {club} goal celebration".strip() if scorer else f"{m.get('home', '')} vs {m.get('away', '')} goal celebration".strip()
+    lg_name = ESPN_LEAGUES.get(m.get("league", ""), "")
+    query = f"{scorer} {club} goal celebration".strip() if scorer else f"{m.get('home', '')} vs {m.get('away', '')} {lg_name} football".strip()
     query = _fold_ascii(query)
-    match_q = _fold_ascii(f"{m.get('home', '')} vs {m.get('away', '')} match action".strip())
+    match_q = _fold_ascii(f"{m.get('home', '')} {lg_name} player action".strip())
     ex = ThreadPoolExecutor(max_workers=4)
     try:
         f_espn = ex.submit(_espn_summary_photos, m) if (m.get("id") and m.get("league")) else None
@@ -8102,6 +8103,8 @@ def _eat_period_time(ko):
 def _league_accent(lg):
     return {
         "eng.1": ((90, 22, 138), "EPL"),
+        "eng.fa": ((185, 24, 42), "FA CUP"),
+        "eng.league_cup": ((0, 128, 86), "EFL CUP"),
         "uefa.champions": ((18, 42, 128), "UCL"),
         "uefa.europa": ((210, 96, 18), "UEL"),
         "esp.1": ((196, 36, 46), "LALIGA"),
@@ -8111,35 +8114,84 @@ def _league_accent(lg):
     }.get(lg, ((0, 110, 68), "FOOTBALL"))
 
 
+_ESPN_LEAGUE_LOGO_IDS = {
+    "eng.1": "23",
+    "eng.fa": "40",
+    "eng.league_cup": "41",
+    "uefa.champions": "2",
+    "uefa.europa": "2310",
+    "esp.1": "15",
+    "ita.1": "12",
+    "ger.1": "10",
+    "fra.1": "9",
+}
+
+
+def _fetch_league_logo(lg):
+    lid = _ESPN_LEAGUE_LOGO_IDS.get(lg)
+    if not lid:
+        return None
+    return _fetch_crest(f"https://a.espncdn.com/i/leaguelogos/soccer/500/{lid}.png")
+
+
+def _draw_mixed(draw, x, y, text, f_eth, f_lat, fill, align="left"):
+    """Draw mixed Ethiopic + Latin/digit text without tofu boxes."""
+    runs = re.findall(r"[\u1200-\u137F\s]+|[^\u1200-\u137F]+", str(text or ""))
+    if not runs:
+        return 0
+    parts = []
+    total_w = 0
+    max_h = 0
+    for seg in runs:
+        is_eth = bool(re.search(r"[\u1200-\u137F]", seg))
+        fnt = f_eth if is_eth else f_lat
+        bb = draw.textbbox((0, 0), seg, font=fnt)
+        w = bb[2] - bb[0]
+        h = bb[3] - bb[1]
+        parts.append((seg, fnt, w, h, is_eth))
+        total_w += w
+        if h > max_h:
+            max_h = h
+    if align == "center":
+        cx = x - total_w // 2
+    elif align == "right":
+        cx = x - total_w
+    else:
+        cx = x
+    for seg, fnt, w, h, is_eth in parts:
+        dy = (max_h - h) // 2 if not is_eth else 0
+        draw.text((cx, y + dy), seg, font=fnt, fill=fill)
+        cx += w
+    return total_w
+
+
 def _sport_backdrop(bg_bytes, W, H):
-    """Full-bleed real player celebration/action background with dark lower gradient."""
+    """Full-bleed real player celebration/action background with balanced lower gradient."""
     if bg_bytes:
         try:
             raw = Image.open(io.BytesIO(bg_bytes)).convert("RGB")
             base = _smart_cover(raw, W, H)
         except Exception:
-            base = Image.new("RGB", (W, H), (16, 18, 28))
+            base = Image.new("RGB", (W, H), (22, 30, 52))
     else:
-        # Subtle stadium-dark gradient if no real photo was reachable
-        base = Image.new("RGB", (W, H), (16, 18, 28))
+        base = Image.new("RGB", (W, H), (22, 30, 52))
         gd = ImageDraw.Draw(base)
         for yy in range(H):
             t = yy / float(H)
-            gd.line([(0, yy), (W, yy)], fill=(int(18 + 20 * (1 - t)), int(22 + 12 * (1 - t)), int(34 + 28 * (1 - t))))
-    # Apply subtle bottom vignette so the glass panel pops cleanly
+            gd.line([(0, yy), (W, yy)], fill=(int(22 + 26 * (1 - t)), int(34 + 22 * (1 - t)), int(62 + 38 * (1 - t))))
+    # Balanced lower vignette so player photo stays vivid while glass card reads clearly
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
-    for yy in range(int(H * 0.42), H):
-        t = (yy - H * 0.42) / (H * 0.58)
-        alpha = int(min(210, 220 * (t ** 1.35)))
-        od.line([(0, yy), (W, yy)], fill=(8, 10, 16, alpha))
+    for yy in range(int(H * 0.45), H):
+        t = max(0.0, (yy - H * 0.45) / (H * 0.55))
+        alpha = int(min(165, 170 * (t ** 1.35)))
+        od.line([(0, yy), (W, yy)], fill=(12, 18, 34, alpha))
     return Image.alpha_composite(base.convert("RGBA"), overlay)
 
 
 def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=None, mode="fixtures", width=1080, height=1350):
     """Sport Ten (ስፖርት አስር) inspired 1080x1350 fixture/results poster:
-    Full-bleed real player photo, sleek dark translucent glass card floating at bottom,
-    real ESPN club crests, Amharic date & bold EAT time/score."""
+    Full-bleed real player photo, sleek slate-navy glass card, real league emblem & club crests, crisp mixed typography."""
     if not PIL_OK or not by_league:
         return None
     eth_path = find_ethiopic_font()
@@ -8147,13 +8199,11 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
         return None
     try:
         W, H = width, height
-        # Flatten matches while remembering primary league for header badge
         primary_lg = max(by_league.keys(), key=lambda k: len(by_league[k]))
         flat = []
         for lg, items in by_league.items():
             for m in items:
                 flat.append((lg, m))
-        # Cap card rows cleanly so text stays large, crisp, and mobile-readable
         flat = flat[:8]
         n = len(flat)
         if n == 0:
@@ -8162,68 +8212,84 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
         canvas = _sport_backdrop(bg_bytes, W, H)
         draw = ImageDraw.Draw(canvas, "RGBA")
 
-        # Corner brand pills (minimalist, clean, zero clutter)
-        f_pill = ImageFont.truetype(eth_path, 22)
+        # Corner brand pills (dynamically sized to prevent any text clipping)
+        f_pill = ImageFont.truetype(eth_path, 24)
         f_pill_en = _latin_font(22)
-        draw.rounded_rectangle([34, 32, 178, 76], radius=14, fill=(10, 12, 20, 175), outline=(255, 255, 255, 90), width=1)
-        draw.text((52, 40), "ሰከላ ስፖርት", font=f_pill, fill=(255, 255, 255, 245))
-        draw.rounded_rectangle([W - 224, 32, W - 34, 76], radius=14, fill=(10, 12, 20, 185), outline=(255, 255, 255, 80), width=1)
-        draw.text((W - 208, 41), "@SekelaSportET", font=f_pill_en, fill=(255, 255, 255, 245))
+        l_txt = "ሰከላ ስፖርት"
+        lb = draw.textbbox((0, 0), l_txt, font=f_pill)
+        lw, lh = lb[2] - lb[0], lb[3] - lb[1]
+        draw.rounded_rectangle([32, 30, 32 + lw + 36, 30 + lh + 22], radius=16, fill=(14, 22, 42, 185), outline=(255, 255, 255, 110), width=1)
+        draw.text((50, 39), l_txt, font=f_pill, fill=(255, 255, 255, 250))
 
-        # Dynamic glass card sizing (sits cleanly near bottom, players remain visible above)
-        row_h = 108 if n <= 2 else (94 if n <= 4 else (80 if n <= 6 else 70))
-        crest_sz = 60 if n <= 4 else (52 if n <= 6 else 44)
-        card_top_pad = 66
+        r_txt = "@SekelaSportET"
+        rb = draw.textbbox((0, 0), r_txt, font=f_pill_en)
+        rw, rh = rb[2] - rb[0], rb[3] - rb[1]
+        rx2 = W - 32
+        rx1 = rx2 - (rw + 36)
+        draw.rounded_rectangle([rx1, 30, rx2, 30 + rh + 24], radius=16, fill=(14, 22, 42, 185), outline=(255, 255, 255, 110), width=1)
+        draw.text((rx1 + 18, 40), r_txt, font=f_pill_en, fill=(255, 255, 255, 250))
+
+        # Dynamic glass card sizing
+        row_h = 116 if n <= 2 else (102 if n <= 4 else (88 if n <= 6 else 76))
+        crest_sz = 64 if n <= 4 else (56 if n <= 6 else 48)
+        card_top_pad = 84
         card_bot_pad = 26
         card_h = card_top_pad + n * row_h + card_bot_pad
-        card_bottom = H - 38
+        card_bottom = H - 34
         card_top = max(int(H * 0.34), card_bottom - card_h)
-        card_l, card_r = 44, W - 44
+        card_l, card_r = 38, W - 38
 
-        # Glass rounded card shadow + translucent dark body
-        draw.rounded_rectangle([card_l - 3, card_top + 6, card_r + 3, card_bottom + 6], radius=30, fill=(0, 0, 0, 120))
-        draw.rounded_rectangle([card_l, card_top, card_r, card_bottom], radius=28,
-                               fill=(16, 15, 26, 224), outline=(190, 180, 225, 130), width=2)
-
-        # Overlapping league accent badge at top center of glass card
+        # Vibrant slate-navy translucent glass card with league accent border
         lg_color, lg_code = _league_accent(primary_lg)
-        badge_r = 34
+        draw.rounded_rectangle([card_l - 3, card_top + 6, card_r + 3, card_bottom + 6], radius=30, fill=(0, 0, 0, 110))
+        draw.rounded_rectangle([card_l, card_top, card_r, card_bottom], radius=28,
+                               fill=(18, 28, 52, 205), outline=(140, 185, 255, 150), width=2)
+
+        # Overlapping official league emblem at top center of glass card
+        badge_r = 44
         cx = W // 2
         cy = card_top
-        draw.ellipse([cx - badge_r - 3, cy - badge_r - 3, cx + badge_r + 3, cy + badge_r + 3],
-                     fill=(245, 245, 255, 240))
-        draw.ellipse([cx - badge_r, cy - badge_r, cx + badge_r, cy + badge_r],
-                     fill=(*lg_color, 255))
-        f_lgb = _latin_font(17 if len(lg_code) <= 4 else 14)
-        bb = draw.textbbox((0, 0), lg_code, font=f_lgb)
-        tw, th = bb[2] - bb[0], bb[3] - bb[1]
-        draw.text((cx - tw // 2, cy - th // 2 - 2), lg_code, font=f_lgb, fill=(255, 255, 255, 255))
+        lg_im = _fetch_league_logo(primary_lg)
+        if lg_im is not None:
+            draw.ellipse([cx - badge_r - 3, cy - badge_r - 3, cx + badge_r + 3, cy + badge_r + 3],
+                         fill=(255, 255, 255, 245), outline=(*lg_color, 255), width=3)
+            ic_lg = lg_im.copy()
+            ic_lg.thumbnail((64, 64), Image.LANCZOS)
+            canvas.alpha_composite(ic_lg, (cx - ic_lg.width // 2, cy - ic_lg.height // 2))
+        else:
+            draw.ellipse([cx - badge_r - 3, cy - badge_r - 3, cx + badge_r + 3, cy + badge_r + 3],
+                         fill=(245, 245, 255, 240))
+            draw.ellipse([cx - badge_r, cy - badge_r, cx + badge_r, cy + badge_r],
+                         fill=(*lg_color, 255))
+            f_lgb = _latin_font(19 if len(lg_code) <= 4 else 15)
+            bb = draw.textbbox((0, 0), lg_code, font=f_lgb)
+            tw, th = bb[2] - bb[0], bb[3] - bb[1]
+            draw.text((cx - tw // 2, cy - th // 2 - 2), lg_code, font=f_lgb, fill=(255, 255, 255, 255))
 
-        # Centered Amharic Date header inside glass card
-        f_date = ImageFont.truetype(eth_path, 30)
+        # Centered mixed Amharic/Latin Date header inside glass card (zero tofu)
+        f_date_eth = ImageFont.truetype(eth_path, 32)
+        f_date_lat = _latin_font(28)
         d_txt = date_str or label
-        db = draw.textbbox((0, 0), d_txt, font=f_date)
-        draw.text((cx - (db[2] - db[0]) // 2, card_top + 38), d_txt, font=f_date, fill=(255, 255, 255, 250))
+        _draw_mixed(draw, cx, card_top + 48, d_txt, f_date_eth, f_date_lat, (255, 255, 255, 255), align="center")
 
-        # Fonts for rows
-        name_fs = 28 if n <= 4 else (24 if n <= 6 else 22)
-        time_fs = 34 if n <= 4 else (28 if n <= 6 else 25)
-        score_fs = 44 if n <= 4 else (36 if n <= 6 else 30)
-        f_name = ImageFont.truetype(eth_path, name_fs)
-        f_time_am = ImageFont.truetype(eth_path, int(time_fs * 0.86))
+        # Larger, bolder fonts for rows
+        name_fs = 30 if n <= 4 else (26 if n <= 6 else 23)
+        time_fs = 35 if n <= 4 else (30 if n <= 6 else 26)
+        score_fs = 46 if n <= 4 else (38 if n <= 6 else 32)
+        f_name_eth = ImageFont.truetype(eth_path, name_fs)
+        f_name_lat = _latin_font(int(name_fs * 0.92))
+        f_time_am = ImageFont.truetype(eth_path, int(time_fs * 0.88))
         f_time_num = _latin_font(time_fs)
         f_score = _latin_font(score_fs)
 
-        y = card_top + card_top_pad + 10
-        crest_offset = 148 if mode == "fixtures" else 112
+        y = card_top + card_top_pad + 12
+        crest_offset = 158 if mode == "fixtures" else 118
         for idx, (lg, m) in enumerate(flat):
             ry_mid = y + row_h // 2
             h_am, a_am = match_teams_am(m["home"], m["away"])
-            # Shorten ultra-long club names cleanly
-            h_am = h_am[:12]
-            a_am = a_am[:12]
+            h_am = h_am[:13]
+            a_am = a_am[:13]
 
-            # Real official ESPN crests (fallback cleanly to team monogram circle if missing)
             h_url = m.get("home_logo") or (f"https://a.espncdn.com/i/teamlogos/soccer/500/{m['home_id']}.png" if m.get("home_id") else "")
             a_url = m.get("away_logo") or (f"https://a.espncdn.com/i/teamlogos/soccer/500/{m['away_id']}.png" if m.get("away_id") else "")
             h_im = _fetch_crest(h_url)
@@ -8236,7 +8302,7 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
                     canvas.alpha_composite(ic, (px - ic.width // 2, py - ic.height // 2))
                 else:
                     r_c = crest_sz // 2 - 2
-                    draw.ellipse([px - r_c, py - r_c, px + r_c, py + r_c], fill=(42, 46, 66, 230), outline=(220, 220, 240, 140), width=1)
+                    draw.ellipse([px - r_c, py - r_c, px + r_c, py + r_c], fill=(42, 54, 82, 230), outline=(220, 230, 250, 150), width=1)
                     ft = _latin_font(max(12, r_c - 6))
                     fb = draw.textbbox((0, 0), fallback_txt[:2].upper(), font=ft)
                     draw.text((px - (fb[2] - fb[0]) // 2, py - (fb[3] - fb[1]) // 2 - 2), fallback_txt[:2].upper(), font=ft, fill=(255, 255, 255, 240))
@@ -8246,17 +8312,10 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
             _paste_crest(h_im, hx, ry_mid, m.get("home", "H"))
             _paste_crest(a_im, ax, ry_mid, m.get("away", "A"))
 
-            # Home team name (right-aligned left of crest)
-            hb = draw.textbbox((0, 0), h_am, font=f_name)
-            hw, hh = hb[2] - hb[0], hb[3] - hb[1]
-            draw.text((hx - crest_sz // 2 - 16 - hw, ry_mid - hh // 2 - 3), h_am, font=f_name, fill=(248, 248, 252, 250))
+            # Home & Away team names rendered with mixed Ethiopic/Latin font (zero tofu)
+            _draw_mixed(draw, hx - crest_sz // 2 - 14, ry_mid - name_fs // 2 - 3, h_am, f_name_eth, f_name_lat, (250, 252, 255, 255), align="right")
+            _draw_mixed(draw, ax + crest_sz // 2 + 14, ry_mid - name_fs // 2 - 3, a_am, f_name_eth, f_name_lat, (250, 252, 255, 255), align="left")
 
-            # Away team name (left-aligned right of crest)
-            ab = draw.textbbox((0, 0), a_am, font=f_name)
-            ah = ab[3] - ab[1]
-            draw.text((ax + crest_sz // 2 + 16, ry_mid - ah // 2 - 3), a_am, font=f_name, fill=(248, 248, 252, 250))
-
-            # Center EAT time or big bold score
             if mode == "results":
                 sc_txt = f"{int(m.get('hs', 0))} - {int(m.get('as', 0))}"
                 sb = draw.textbbox((0, 0), sc_txt, font=f_score)
@@ -8271,11 +8330,11 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
                 gap = 10
                 tot_w = pw + gap + nw
                 tx0 = cx - tot_w // 2
-                draw.text((tx0, ry_mid - ph // 2 - 2), per, font=f_time_am, fill=(235, 238, 248, 245))
+                draw.text((tx0, ry_mid - ph // 2 - 2), per, font=f_time_am, fill=(220, 234, 255, 245))
                 draw.text((tx0 + pw + gap, ry_mid - nh // 2 - 3), hhmm, font=f_time_num, fill=(255, 255, 255, 255))
 
             if idx < n - 1:
-                draw.line([(card_l + 34, y + row_h - 1), (card_r - 34, y + row_h - 1)], fill=(255, 255, 255, 34), width=1)
+                draw.line([(card_l + 30, y + row_h - 1), (card_r - 30, y + row_h - 1)], fill=(255, 255, 255, 42), width=1)
             y += row_h
 
         buf = io.BytesIO()
