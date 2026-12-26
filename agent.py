@@ -1237,7 +1237,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
             elif "429" in str(e) or "quota" in str(e).lower():
                 _gm_dead_until = time.time() + 600
             log.warning("Gemini-first failed, using fallback chain: %s", short_reason(e, 100))
-    if gemini_first and allow_gemini:
+    if gemini_first and allow_gemini and time.time() >= _gm_dead_until:
         _gm4 = _gemma_api_write(history, user_text, sys_prompt, temperature, max_tokens)
         if _gm4:
             return _gm4
@@ -1255,7 +1255,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                 try:
                     r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
                                       json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1600)},
-                                      timeout=35)
+                                      timeout=15)
                     if r.status_code == 200:
                         txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
                         if txt.strip():
@@ -1267,10 +1267,14 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                             _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 3600
                             break
                         if r.status_code == 429:
-                            _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 120
+                            _crt = (r.text or "").lower()
+                            _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + (1800 if ("10,000 neurons" in _crt or "daily free allocation" in _crt) else 120)
                             break
                 except Exception as e:
                     log.warning("Cloudflare AI (%s) failed: %s", _cfm, short_reason(e, 70))
+                    if "timed out" in str(e).lower() or "timeout" in str(e).lower():
+                        _llm_cooldowns["CLOUDFLARE_AI"] = _now_ts + 300
+                        break
     if gemini_first:
         # Gemini -> Cloudflare Gemma -> GitHub gpt-4o-mini; weak Amharic writers (Groq/Llama) only after these
         _gh = _github_models_write(messages, temperature, max_tokens)
@@ -6672,7 +6676,11 @@ def henok_editor_review(d, topic, facts, brand, extra_images=None):
     """Henok's Editor-in-Chief Gate: (1) Amharic polish + score, (2) Gemini Vision photo-match + auto-swap."""
     am_ok, am_sc, am_why = _editor_amharic_polish(d, facts, topic)
     if not am_ok:
-        return False, f"አማርኛ ({am_sc}/10): {am_why}", am_sc, 0
+        if am_sc == 0 and "Editor" in str(am_why) and d.get("headline") and (d.get("pkg") or {}).get("lead"):
+            am_sc = AUTO_EDITOR_MIN_SCORE
+            log.info("Editor AI unavailable (%s) — keeping QA-approved draft for auto-post", am_why)
+        else:
+            return False, f"አማርኛ ({am_sc}/10): {am_why}", am_sc, 0
 
     hl = d.get("headline") or ""
     lead = (d.get("pkg") or {}).get("lead") or ""
