@@ -8134,7 +8134,7 @@ def _fetch_league_logo(lg):
     return _fetch_crest(f"https://a.espncdn.com/i/leaguelogos/soccer/500/{lid}.png")
 
 
-def _draw_mixed(draw, x, y, text, f_eth, f_lat, fill, align="left"):
+def _draw_mixed_aligned(draw, x, y, text, f_eth, f_lat, fill, align="left"):
     """Draw mixed Ethiopic + Latin/digit text without tofu boxes."""
     runs = re.findall(r"[\u1200-\u137F\s]+|[^\u1200-\u137F]+", str(text or ""))
     if not runs:
@@ -8213,7 +8213,7 @@ def _force_amharic_team(name):
     am = team_am(raw)
     if re.search(r"[\u1200-\u137F]", am) and not re.search(r"[A-Za-z]", am):
         return am
-    return re.sub(r"[A-Za-z]+", lambda m: _phonetic_am(m.group(0)), raw).strip() or raw
+    return raw
 
 
 def _phonetic_am(word):
@@ -8235,26 +8235,41 @@ def _phonetic_am(word):
 
 
 def _sport_backdrop(bg_bytes, W, H):
-    """Full-bleed crisp player photo (top uncovered & sharp) with clean gradient only at very bottom."""
+    """Full-bleed crisp player photo with smooth cosine fade into Sekela Matte Charcoal #141518."""
     if bg_bytes:
         try:
             raw = Image.open(io.BytesIO(bg_bytes)).convert("RGB")
             base = _smart_cover(raw, W, H)
             base = ImageEnhance.Sharpness(base).enhance(1.18)
+            base = ImageEnhance.Contrast(base).enhance(1.06)
         except Exception:
-            base = Image.new("RGB", (W, H), (28, 48, 86))
+            base = Image.new("RGB", (W, H), (20, 21, 24))
     else:
-        base = Image.new("RGB", (W, H), (28, 48, 86))
+        base = Image.new("RGB", (W, H), (20, 21, 24))
         gd = ImageDraw.Draw(base)
         for yy in range(H):
             t = yy / float(H)
-            gd.line([(0, yy), (W, yy)], fill=(int(24 + 28 * (1 - t)), int(52 + 34 * (1 - t)), int(96 + 52 * (1 - t))))
-    return base.convert("RGBA")
+            gd.line([(0, yy), (W, yy)], fill=(int(18 + 8 * (1 - t)), int(28 + 26 * (1 - t)), int(24 + 14 * (1 - t))))
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    # Soft top feather so floating white brand header stays razor-sharp
+    for yy in range(0, int(H * 0.14)):
+        t = 1.0 - (yy / (H * 0.14))
+        od.line([(0, yy), (W, yy)], fill=(12, 14, 16, int(145 * (t ** 1.4))))
+    # Smooth lower cosine fade into solid Matte Charcoal #141518
+    fade_start = int(H * 0.36)
+    fade_span = max(1, int(H * 0.50))
+    for yy in range(fade_start, H):
+        t = min(1.0, (yy - fade_start) / float(fade_span))
+        alpha = int(255 * (0.5 - 0.5 * math.cos(math.pi * t)))
+        od.line([(0, yy), (W, yy)], fill=(20, 21, 24, alpha))
+    return Image.alpha_composite(base.convert("RGBA"), overlay)
 
 
 def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=None, mode="fixtures", width=1080, height=1350):
-    """Sekela Sport frosted water-glass 1080x1350 fixture/results poster:
-    Crisp uncovered player photo on top, frosted water-glass panel at bottom, pure Amharic & full-width bold layout."""
+    """Sekela Sport bold brand 1080x1350 fixture/results poster:
+    8px Victory Emerald top stripe, crisp upper photo, Matte Charcoal #141518 panel,
+    Editorial White #F6F7F9 bold typography, Victory Emerald #008751 accents & real ESPN crests."""
     if not PIL_OK or not by_league:
         return None
     eth_path = find_ethiopic_font()
@@ -8262,6 +8277,10 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
         return None
     try:
         W, H = width, height
+        EMERALD = (0, 135, 81)      # #008751 Sekela Sport
+        CHARCOAL = (20, 21, 24)     # #141518 Matte Charcoal
+        WHITE = (246, 247, 249)     # #F6F7F9 Editorial White
+
         primary_lg = max(by_league.keys(), key=lambda k: len(by_league[k]))
         flat = []
         for lg, items in by_league.items():
@@ -8269,47 +8288,46 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
                 flat.append((lg, m))
         flat = flat[:8]
         n = len(flat)
-        if n == 0:
+        if not n:
             return None
 
         canvas = _sport_backdrop(bg_bytes, W, H)
         draw = ImageDraw.Draw(canvas, "RGBA")
 
-        # Top brand badge (pure Amharic, our own Sekela Sport style)
-        f_pill = ImageFont.truetype(eth_path, 26)
-        l_txt = "ሰከላ ስፖርት"
-        lb = draw.textbbox((0, 0), l_txt, font=f_pill)
-        lw, lh = lb[2] - lb[0], lb[3] - lb[1]
-        draw.rounded_rectangle([28, 28, 28 + lw + 40, 28 + lh + 24], radius=18, fill=(14, 30, 60, 195), outline=(255, 255, 255, 190), width=2)
-        draw.text((48, 38), l_txt, font=f_pill, fill=(255, 255, 255, 255))
+        # 8px Victory Emerald top brand stripe (matches Sekela v6 identity)
+        draw.rectangle([0, 0, W, 8], fill=(*EMERALD, 255))
 
-        r_txt = "የእግር ኳስ መረጃ"
-        rb = draw.textbbox((0, 0), r_txt, font=f_pill)
+        # Floating crisp top brand header (no bulky boxes)
+        f_pill = ImageFont.truetype(eth_path, 28)
+        f_pill_en = _latin_font(22)
+        draw.text((38, 30), "ሰከላ ስፖርት", font=f_pill, fill=(*WHITE, 255))
+        r_txt = "@SekelaSportET"
+        rb = draw.textbbox((0, 0), r_txt, font=f_pill_en)
         rw, rh = rb[2] - rb[0], rb[3] - rb[1]
-        rx2 = W - 28
-        rx1 = rx2 - (rw + 40)
-        draw.rounded_rectangle([rx1, 28, rx2, 28 + rh + 24], radius=18, fill=(14, 30, 60, 195), outline=(255, 255, 255, 190), width=2)
-        draw.text((rx1 + 20, 38), r_txt, font=f_pill, fill=(255, 255, 255, 255))
+        draw.rounded_rectangle([W - rw - 64, 28, W - 34, 28 + rh + 22], radius=18,
+                               fill=(*CHARCOAL, 195), outline=(*EMERALD, 235), width=2)
+        draw.text((W - rw - 49, 38), r_txt, font=f_pill_en, fill=(*WHITE, 255))
 
-        # Full-width frosted water-glass panel (leaves top 42%+ player photo crisp & uncovered)
+        # Bold dark Matte Charcoal panel (leaves upper 42%+ photo crisp & visible)
         row_h = 114 if n <= 2 else (102 if n <= 4 else (90 if n <= 6 else 78))
         crest_sz = 66 if n <= 4 else (58 if n <= 6 else 50)
-        card_top_pad = 92
-        card_bot_pad = 24
+        card_top_pad = 96
+        card_bot_pad = 28
         card_h = card_top_pad + n * row_h + card_bot_pad
-        card_bottom = H - 26
+        card_bottom = H - 30
         card_top = max(int(H * 0.42), card_bottom - card_h)
-        card_l, card_r = 26, W - 26
+        card_l, card_r = 28, W - 28
 
-        # True frosted water-glass effect: blur underlying photo + translucent ice-blue glass tint
-        glass_crop = canvas.crop((card_l, card_top, card_r, card_bottom)).filter(ImageFilter.GaussianBlur(radius=18))
-        tint = Image.new("RGBA", glass_crop.size, (226, 240, 255, 195))
+        # Drop shadow + translucent Matte Charcoal frosted card + Victory Emerald border
+        draw.rounded_rectangle([card_l - 2, card_top + 6, card_r + 2, card_bottom + 6], radius=28, fill=(0, 0, 0, 150))
+        glass_crop = canvas.crop((card_l, card_top, card_r, card_bottom)).filter(ImageFilter.GaussianBlur(radius=14))
+        tint = Image.new("RGBA", glass_crop.size, (*CHARCOAL, 224))
         glass_panel = Image.alpha_composite(glass_crop.convert("RGBA"), tint)
         mask = Image.new("L", glass_crop.size, 0)
-        ImageDraw.Draw(mask).rounded_rectangle([0, 0, glass_crop.width, glass_crop.height], radius=30, fill=255)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, glass_crop.width, glass_crop.height], radius=26, fill=255)
         canvas.paste(glass_panel, (card_l, card_top), mask)
         draw = ImageDraw.Draw(canvas, "RGBA")
-        draw.rounded_rectangle([card_l, card_top, card_r, card_bottom], radius=30, outline=(255, 255, 255, 235), width=3)
+        draw.rounded_rectangle([card_l, card_top, card_r, card_bottom], radius=26, outline=(*EMERALD, 215), width=3)
 
         # Overlapping official league emblem at top center
         lg_color, lg_code = _league_accent(primary_lg)
@@ -8319,38 +8337,37 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
         lg_im = _fetch_league_logo(primary_lg)
         if lg_im is not None:
             draw.ellipse([cx - badge_r - 4, cy - badge_r - 4, cx + badge_r + 4, cy + badge_r + 4],
-                         fill=(255, 255, 255, 255), outline=(*lg_color, 255), width=4)
+                         fill=(*WHITE, 255), outline=(*EMERALD, 255), width=4)
             ic_lg = lg_im.copy()
             ic_lg.thumbnail((68, 68), Image.LANCZOS)
             canvas.alpha_composite(ic_lg, (cx - ic_lg.width // 2, cy - ic_lg.height // 2))
         else:
             draw.ellipse([cx - badge_r - 4, cy - badge_r - 4, cx + badge_r + 4, cy + badge_r + 4],
-                         fill=(255, 255, 255, 255))
+                         fill=(*WHITE, 255))
             draw.ellipse([cx - badge_r, cy - badge_r, cx + badge_r, cy + badge_r], fill=(*lg_color, 255))
             f_lgb = _latin_font(20 if len(lg_code) <= 4 else 15)
             bb = draw.textbbox((0, 0), lg_code, font=f_lgb)
             draw.text((cx - (bb[2] - bb[0]) // 2, cy - (bb[3] - bb[1]) // 2 - 2), lg_code, font=f_lgb, fill=(255, 255, 255, 255))
 
-        # Pure Amharic Date header
+        # Bold Amharic Date header
         f_date_eth = ImageFont.truetype(eth_path, 34)
         f_date_lat = _latin_font(30)
         d_txt = date_str or label
-        # Replace English month abbreviations if any slipped in
         d_txt = re.sub(r"\b\d{1,2}\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b", lambda _: _ethiopian_date_am(addis_now()), d_txt)
-        _draw_mixed(draw, cx, card_top + 50, d_txt, f_date_eth, f_date_lat, (12, 26, 56, 255), align="center")
+        _draw_mixed_aligned(draw, cx, card_top + 52, d_txt, f_date_eth, f_date_lat, (*WHITE, 255), align="center")
 
-        # Full-width bold typography
-        name_fs = 34 if n <= 4 else (30 if n <= 6 else 26)
-        time_fs = 34 if n <= 4 else (30 if n <= 6 else 26)
-        score_fs = 46 if n <= 4 else (38 if n <= 6 else 32)
+        # Full-width bold high-contrast typography
+        name_fs = 33 if n <= 4 else (29 if n <= 6 else 25)
+        time_fs = 32 if n <= 4 else (28 if n <= 6 else 24)
+        score_fs = 44 if n <= 4 else (36 if n <= 6 else 30)
         f_name_eth = ImageFont.truetype(eth_path, name_fs)
         f_name_lat = _latin_font(int(name_fs * 0.9))
-        f_time_am = ImageFont.truetype(eth_path, int(time_fs * 0.88))
+        f_time_am = ImageFont.truetype(eth_path, int(time_fs * 0.86))
         f_time_num = _latin_font(time_fs)
         f_score = _latin_font(score_fs)
 
-        y = card_top + card_top_pad + 6
-        crest_offset = 172 if mode == "fixtures" else 128
+        y = card_top + card_top_pad + 4
+        crest_offset = 172 if mode == "fixtures" else 132
         for idx, (lg, m) in enumerate(flat):
             ry_mid = y + row_h // 2
             h_am, a_am = match_teams_am(m["home"], m["away"])
@@ -8363,9 +8380,8 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
             a_im = _fetch_crest(a_url)
 
             def _paste_crest(im, px, py, fallback_txt):
-                # Subtle white glass disc behind every crest so dark logos (Tottenham/Fulham) always pop
                 r_disc = crest_sz // 2 + 5
-                draw.ellipse([px - r_disc, py - r_disc, px + r_disc, py + r_disc], fill=(255, 255, 255, 215), outline=(180, 205, 235, 200), width=1)
+                draw.ellipse([px - r_disc, py - r_disc, px + r_disc, py + r_disc], fill=(246, 247, 249, 238), outline=(*EMERALD, 180), width=2)
                 if im is not None:
                     ic = im.copy()
                     ic.thumbnail((crest_sz, crest_sz), Image.LANCZOS)
@@ -8373,21 +8389,24 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
                 else:
                     ft = _latin_font(max(14, crest_sz // 3))
                     fb = draw.textbbox((0, 0), fallback_txt[:2].upper(), font=ft)
-                    draw.text((px - (fb[2] - fb[0]) // 2, py - (fb[3] - fb[1]) // 2 - 2), fallback_txt[:2].upper(), font=ft, fill=(18, 32, 64, 240))
+                    draw.text((px - (fb[2] - fb[0]) // 2, py - (fb[3] - fb[1]) // 2 - 2), fallback_txt[:2].upper(), font=ft, fill=(*CHARCOAL, 245))
 
             hx = cx - crest_offset
             ax = cx + crest_offset
             _paste_crest(h_im, hx, ry_mid, m.get("home", "H"))
             _paste_crest(a_im, ax, ry_mid, m.get("away", "A"))
 
-            # Full-width edge-aligned team names (left-aligned from card left, right-aligned to card right)
-            _draw_mixed(draw, card_l + 24, ry_mid - name_fs // 2 - 3, h_am, f_name_eth, f_name_lat, (10, 22, 48, 255), align="left")
-            _draw_mixed(draw, card_r - 24, ry_mid - name_fs // 2 - 3, a_am, f_name_eth, f_name_lat, (10, 22, 48, 255), align="right")
+            _draw_mixed_aligned(draw, card_l + 26, ry_mid - name_fs // 2 - 4, h_am, f_name_eth, f_name_lat, (*WHITE, 255), align="left")
+            _draw_mixed_aligned(draw, card_r - 26, ry_mid - name_fs // 2 - 4, a_am, f_name_eth, f_name_lat, (*WHITE, 255), align="right")
 
             if mode == "results":
                 sc_txt = f"{int(m.get('hs', 0))} - {int(m.get('as', 0))}"
                 sb = draw.textbbox((0, 0), sc_txt, font=f_score)
-                draw.text((cx - (sb[2] - sb[0]) // 2, ry_mid - (sb[3] - sb[1]) // 2 - 4), sc_txt, font=f_score, fill=(10, 22, 48, 255))
+                sw, sh = sb[2] - sb[0], sb[3] - sb[1]
+                pad_x = 18
+                draw.rounded_rectangle([cx - sw // 2 - pad_x, ry_mid - sh // 2 - 12, cx + sw // 2 + pad_x, ry_mid + sh // 2 + 12],
+                                       radius=14, fill=(*EMERALD, 255))
+                draw.text((cx - sw // 2, ry_mid - sh // 2 - 4), sc_txt, font=f_score, fill=(*WHITE, 255))
             else:
                 per, hhmm = _eat_period_time(m["kickoff"])
                 pb = draw.textbbox((0, 0), per, font=f_time_am)
@@ -8396,12 +8415,16 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
                 nw, nh = nb[2] - nb[0], nb[3] - nb[1]
                 gap = 8
                 tot_w = pw + gap + nw
+                pad_x = 14
+                draw.rounded_rectangle([cx - tot_w // 2 - pad_x, ry_mid - max(ph, nh) // 2 - 10,
+                                        cx + tot_w // 2 + pad_x, ry_mid + max(ph, nh) // 2 + 10],
+                                       radius=12, fill=(*EMERALD, 235))
                 tx0 = cx - tot_w // 2
-                draw.text((tx0, ry_mid - ph // 2 - 2), per, font=f_time_am, fill=(28, 56, 110, 255))
-                draw.text((tx0 + pw + gap, ry_mid - nh // 2 - 3), hhmm, font=f_time_num, fill=(10, 22, 48, 255))
+                draw.text((tx0, ry_mid - ph // 2 - 2), per, font=f_time_am, fill=(*WHITE, 240))
+                draw.text((tx0 + pw + gap, ry_mid - nh // 2 - 3), hhmm, font=f_time_num, fill=(*WHITE, 255))
 
             if idx < n - 1:
-                draw.line([(card_l + 24, y + row_h - 1), (card_r - 24, y + row_h - 1)], fill=(255, 255, 255, 160), width=2)
+                draw.line([(card_l + 26, y + row_h - 1), (card_r - 26, y + row_h - 1)], fill=(255, 255, 255, 42), width=1)
             y += row_h
 
         buf = io.BytesIO()
