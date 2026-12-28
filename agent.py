@@ -72,6 +72,7 @@ GEMINI_API_KEY = GEMINI_API_KEYS[0] if GEMINI_API_KEYS else ""
 _gm_key_idx = 0
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+ZAI_API_KEY = os.environ.get("ZAI_API_KEY", "").strip()
 GITHUB_AI_TOKEN = os.environ.get("GITHUB_AI_TOKEN", "").strip()
 OWNER_ID = int(os.environ.get("OWNER_ID", "511440586"))
 PORT = int(os.environ.get("PORT", "10000"))
@@ -1312,6 +1313,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                     log.warning("Groq (%s) failed: %s", gm, short_reason(e, 70))
     _free_eps = [
         ("MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions", ("mistral-small-latest", "open-mistral-nemo", "ministral-8b-latest")),
+        ("ZAI_API_KEY", "https://api.z.ai/api/paas/v4/chat/completions", ("glm-4.7-flash", "glm-4.5-flash")),
         ("COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1/chat/completions", ("command-a-03-2025", "command-r-plus-08-2024")),
         ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/chat/completions", ("meta/llama-3.3-70b-instruct", "qwen/qwen3-235b-a22b", "openai/gpt-oss-120b")),
         ("SAMBANOVA_API_KEY", "https://api.sambanova.ai/v1/chat/completions", ("Meta-Llama-3.3-70B-Instruct", "Qwen2.5-72B-Instruct")),
