@@ -1975,7 +1975,56 @@ def parse_story_lines(text):
     return sorted(stories, key=lambda s: -s["importance"])
 
 
+def _stories_from_free_fallback(focus, feeds="", n=6):
+    """Parse real stories directly from RSS feed text or Google News RSS when Gemini is unavailable."""
+    out, srcs = [], []
+    if feeds:
+        for raw in str(feeds).splitlines():
+            line = re.sub(r"^\s*[-*•\d.)]+\s*", "", raw).strip()
+            if len(line) < 18:
+                continue
+            title = line.split("|")[0].split("—")[0].strip()[:140]
+            out.append({
+                "title": title,
+                "summary": line[:280],
+                "outlets": "RSS",
+                "score": 6,
+                "hours_ago": 2,
+                "category": "news",
+            })
+            if len(out) >= n:
+                break
+    if not out:
+        try:
+            q = re.sub(r"\s+", " ", str(focus or "Ethiopia news")).strip()[:100]
+            bullets, sources = _free_web_research(q, max_items=max(4, n))
+            srcs = sources or []
+            for raw in str(bullets or "").splitlines():
+                line = re.sub(r"^\s*[-*•]+\s*", "", raw).strip()
+                if len(line) < 18:
+                    continue
+                out.append({
+                    "title": line[:140],
+                    "summary": line[:280],
+                    "outlets": "Google News RSS",
+                    "score": 6,
+                    "hours_ago": 3,
+                    "category": "news",
+                })
+                if len(out) >= n:
+                    break
+        except Exception as e:
+            log.warning("free fallback scan failed: %s", e)
+    return out[:n], srcs
+
+
 def scan_stories(focus, hours=24, n=4, feeds=""):
+    # Skip dead Gemini completely and use free RSS fallback so news hunting never stalls on 403
+    if time.time() < _gm_dead_until:
+        fb_stories, fb_sources = _stories_from_free_fallback(focus, feeds=feeds, n=n)
+        if fb_stories:
+            log.info("scan_stories: Gemini cooldown active, returned %d RSS fallback stories", len(fb_stories))
+        return fb_stories, fb_sources
     feed_block = ("RECENT HEADLINES FROM NEWS FEEDS & GOOGLE TRENDS (all <24h; verify before using):\n" + feeds + "\n\n"
                   if feeds else "")
     now_eat = addis_now().strftime("%Y-%m-%d %H:%M")
@@ -1988,10 +2037,12 @@ def scan_stories(focus, hours=24, n=4, feeds=""):
             [{"role": "user", "parts": [{"text": prompt}]}],
             system="You are a precise news monitoring assistant. Follow the output format and 24-hour freshness rule strictly.",
             grounding=True, temperature=0.2, max_tokens=4096)
-        return parse_story_lines(text), sources
+        parsed = parse_story_lines(text)
+        if parsed:
+            return parsed, sources
     except Exception as e:
-        log.warning("story scan failed: %s", e)
-        return [], []
+        log.warning("story scan failed (using RSS fallback): %s", e)
+    return _stories_from_free_fallback(focus, feeds=feeds, n=n)
 
 
 TREND_SCAN_MIN = int(os.environ.get("TREND_SCAN_MIN", "30"))
@@ -6451,10 +6502,10 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         none_streak[brand] = 0
         if brand == "media":
             _ctype = classify_story_type(story, brand)
-            if is_bego_missing_post(f"{story.get('title', '')} {story.get('summary', '')}"):
-                segment = "bego"
-            else:
-                segment = _ctype if _ctype in ("coffee", "bego") else None
+            if is_bego_missing_post(f"{story.get('title', '')} {story.get('summary', '')}") or _ctype == "bego":
+                # Bego auto-hunting paused per owner request; keep focus on Sekela Media & Sekela Sport
+                return "none"
+            segment = "coffee" if _ctype == "coffee" else None
         start = time.time()
         # Multi-Source Sibling Merger: merge matching stories from other outlets (mark seen ONLY after draft succeeds)
         _sibs_to_mark = [f"{story['title']} {story['summary']}"]
