@@ -1281,6 +1281,33 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
         _gh = _github_models_write(messages, temperature, max_tokens)
         if _gh:
             return _gh
+    # Z.ai free GLM-4.7-Flash / GLM-4.5-Flash priority (no credit card, strong multilingual quality)
+    _zai_k = os.environ.get("ZAI_API_KEY", "").strip()
+    if _zai_k and _now_ts >= _llm_cooldowns.get("ZAI_API_KEY", 0):
+        for _zm in ("glm-4.7-flash", "glm-4.5-flash"):
+            try:
+                r = requests.post("https://api.z.ai/api/paas/v4/chat/completions",
+                                  headers={"Authorization": f"Bearer {_zai_k}", "Content-Type": "application/json"},
+                                  json={"model": _zm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1600)},
+                                  timeout=25)
+                if r.status_code == 200:
+                    txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                    if txt.strip():
+                        log.info("written by Z.ai %s", _zm)
+                        return clean_md(txt.strip()), f"zai:{_zm}"
+                else:
+                    log.warning("Z.ai (%s) HTTP %s: %s", _zm, r.status_code, (r.text or "")[:120])
+                    if r.status_code in (401, 403):
+                        _llm_cooldowns["ZAI_API_KEY"] = _now_ts + 3600
+                        break
+                    if r.status_code == 429:
+                        _llm_cooldowns["ZAI_API_KEY"] = _now_ts + 120
+                        break
+            except Exception as e:
+                log.warning("Z.ai (%s) failed: %s", _zm, short_reason(e, 70))
+                if "timed out" in str(e).lower() or "timeout" in str(e).lower():
+                    _llm_cooldowns["ZAI_API_KEY"] = _now_ts + 180
+                    break
     if GROQ_API_KEY:
         groq_keys = [k.strip() for k in GROQ_API_KEY.split(",") if k.strip()]
         groq_cands = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
@@ -1313,7 +1340,6 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                     log.warning("Groq (%s) failed: %s", gm, short_reason(e, 70))
     _free_eps = [
         ("MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions", ("mistral-small-latest", "open-mistral-nemo", "ministral-8b-latest")),
-        ("ZAI_API_KEY", "https://api.z.ai/api/paas/v4/chat/completions", ("glm-4.7-flash", "glm-4.5-flash")),
         ("COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1/chat/completions", ("command-a-03-2025", "command-r-plus-08-2024")),
         ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/chat/completions", ("meta/llama-3.3-70b-instruct", "qwen/qwen3-235b-a22b", "openai/gpt-oss-120b")),
         ("SAMBANOVA_API_KEY", "https://api.sambanova.ai/v1/chat/completions", ("Meta-Llama-3.3-70B-Instruct", "Qwen2.5-72B-Instruct")),
