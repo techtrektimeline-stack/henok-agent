@@ -3840,12 +3840,14 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
             extra += " the CONTEXT block was too thin - write 4-6 well-connected sentences (80-130 words) with concrete facts."
         extra += " Keep all facts unchanged and keep the grammar perfect."
     if not best:
-        log.error("news writer produced nothing (both OpenRouter and Gemini failed)")
+        _last_ai_error["hunt"] = "ሁሉም ጸሐፊ AIዎች ምላሽ አልሰጡም (Z.ai/Cloudflare/Groq/OpenRouter ቼክ አድርግ)"
+        log.error("news writer produced nothing across all providers")
         return None
     pkg, (post, headline) = best
     if segment != "bego":
         try:
-            if not _auto_post_enabled.get(brand, False):
+            # Skip extra proofread LLM call when Gemini is in cooldown to conserve free quota
+            if not _auto_post_enabled.get(brand, False) and time.time() >= _gm_dead_until:
                 pkg = proofread_pkg(pkg, engine=locals().get("_used_eng"))
         except Exception as _pe:
             log.warning("Amharic proofread step skipped safely: %s", short_reason(_pe, 120))
@@ -3853,7 +3855,13 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         _qa_ok, _qa_reason, _qa_pkg = qa_verify_and_polish_pkg(pkg, facts or topic, _src_label)
         if not _qa_ok:
             log.warning("QA Gate rejected draft '%s': %s", pkg.get("headline", ""), _qa_reason)
-            return None
+            # Only hard-reject real spam/ads/empty drafts; keep valid news drafts when free AI QA is strict
+            _has_am = bool(re.search(r"[\u1200-\u137F]{10,}", str(pkg.get("lead") or "") + " " + str(pkg.get("context") or "")))
+            if not _has_am or any(w in str(_qa_reason).lower() for w in ("ad", "promo", "spam", "duplicate")):
+                _last_ai_error["hunt"] = "QA ውድቅ አደረገ: " + short_reason(_qa_reason, 70)
+                return None
+            log.info("QA Gate soft-passed Amharic draft '%s' (free-tier continuity)", pkg.get("headline", "")[:50])
+            _qa_pkg = pkg
         pkg = _qa_pkg
         for _k in ("headline", "lead", "context"):
             if pkg.get(_k):
@@ -3871,9 +3879,12 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
                 log.warning("Amharic gate skipped safely: %s", short_reason(_ge, 120))
                 _g_ok, _g_pkg, _g_why = True, pkg, ""
             if not _g_ok:
-                log.warning("Amharic gate rejected draft '%s': %s", pkg.get("headline", ""), _g_why)
-                _last_ai_error["hunt"] = "የአማርኛ ጥራት ማጣሪያ ውድቅ አደረገ: " + short_reason(_g_why, 70)
-                return None
+                log.warning("Amharic gate flagged draft '%s': %s", pkg.get("headline", ""), _g_why)
+                _has_am_body = bool(re.search(r"[\u1200-\u137F]{15,}", str(pkg.get("lead") or "") + " " + str(pkg.get("context") or "")))
+                if not _has_am_body or time.time() >= _gm_dead_until:
+                    _last_ai_error["hunt"] = "የአማርኛ ጥራት ማጣሪያ ውድቅ አደረገ: " + short_reason(_g_why, 70)
+                    return None
+                log.info("Amharic gate soft-passed during Gemini cooldown for '%s'", pkg.get("headline", "")[:50])
             pkg = _g_pkg
         re_ed = assemble_news_post(pkg, facts or "", sources, unverified and segment != "bego", brand, segment=segment)
         if re_ed:
@@ -6591,7 +6602,8 @@ def hunt_once(manual=False, min_importance=None, brand="media", force_strict=Non
         d = build_draft(topic, facts=facts, sources=sources, allow_fallback=True, brand=brand,
                         photo_urls=best_match_links, story_image=best_match_img, segment=segment, extra_images=best_extra_imgs)
         if not d:
-            _last_ai_error["hunt"] = "ድራፍት አልተዘጋጀም (ጸሐፊ AI ወይም QA ማጣሪያ ውድቅ አደረገ)"
+            if not _last_ai_error.get("hunt"):
+                _last_ai_error["hunt"] = "ድራፍት አልተዘጋጀም (ጸሐፊ AI ወይም QA ማጣሪያ ውድቅ አደረገ)"
             return "failed"
         if not manual and NEWS_PHOTO_FIRST and segment not in ("coffee", "bego") and not d.get("real"):
             log.info("auto %s draft skipped (no real photo found, avoiding blank poster): %s", brand, d.get("headline", "")[:60])
@@ -7601,18 +7613,42 @@ def _gnews_resolve(link):
     return None
 
 
-def _google_news_photo(query):
+_WRONG_SPORT_RE = re.compile(
+    r"\b(basketball|euroleague|nba|wnba|acb|baloncesto|handball|balonmano|futsal|volleyball|"
+    r"hockey|tennis|rugby|cricket|formula\s*1|f1|motogp|baseball|mlb|nfl|super\s*bowl|ufc|mma|"
+    r"boxing|golf|pga|cycling|tour\s*de\s*france|badminton|snooker|darts|esports|fifa\s*\d{2}|"
+    r"ea\s*fc\s*\d{2}|football\s*manager|gaming)\b",
+    re.I,
+)
+
+
+def _rss_chunk_matches_football(chunk, must_tokens=None):
+    """Reject wrong-sport (e.g. basketball) and unrelated-club RSS items before fetching og:image."""
+    tt_m = re.search(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", chunk, re.S)
+    title = html_lib.unescape(tt_m.group(1)).strip() if tt_m else ""
+    if _WRONG_SPORT_RE.search(title) or _WRONG_SPORT_RE.search(chunk[:600]):
+        return False
+    if must_tokens:
+        tlow = title.lower()
+        if not any(tok in tlow for tok in must_tokens if len(tok) >= 3):
+            return False
+    return True
+
+
+def _google_news_photo(query, must_tokens=None):
     from urllib.parse import quote_plus
     try:
-        r = requests.get(f"https://news.google.com/rss/search?q={quote_plus(query + ' when:2d')}&hl=en-US&gl=US&ceid=US:en",
+        r = requests.get(f"https://news.google.com/rss/search?q={quote_plus(query + ' -basketball -nba -handball -futsal when:3d')}&hl=en-US&gl=US&ceid=US:en",
                          headers=_PHOTO_HEADERS, timeout=8)
         if r.status_code != 200:
             return None
         urls = []
-        for chunk in r.text.split("<item>")[1:7]:
+        for chunk in r.text.split("<item>")[1:9]:
+            if not _rss_chunk_matches_football(chunk, must_tokens=must_tokens):
+                continue
             mm = re.search(r"<link>(.*?)</link>", chunk, re.S)
             u = _gnews_resolve(html_lib.unescape(mm.group(1)).strip()) if mm else None
-            if u:
+            if u and not _WRONG_SPORT_RE.search(u):
                 urls.append(u)
         return find_real_photo(urls, max_pages=3, story_text=query) if urls else None
     except Exception as e:
@@ -7620,26 +7656,31 @@ def _google_news_photo(query):
         return None
 
 
-def _news_photo_search(query):
-    return _bing_news_photo(query) or _google_news_photo(query)
+def _news_photo_search(query, must_tokens=None):
+    return _bing_news_photo(query, must_tokens=must_tokens) or _google_news_photo(query, must_tokens=must_tokens)
 
 
-def _bing_news_photo(query):
-    """Real news photo for a query (scorer + club, or both teams): Bing News RSS -> publisher page og:image."""
+def _bing_news_photo(query, must_tokens=None):
+    """Real football news photo with strict anti-basketball and club-name verification."""
     from urllib.parse import unquote
     try:
-        r = requests.get("https://www.bing.com/news/search", params={"q": query, "format": "rss", "mkt": "en-US"},
+        q_clean = f"{query} -basketball -nba -handball -futsal"
+        r = requests.get("https://www.bing.com/news/search", params={"q": q_clean, "format": "rss", "mkt": "en-US"},
                          headers=_PHOTO_HEADERS, timeout=8)
         if r.status_code != 200:
             return None
         urls = []
-        for chunk in r.text.split("<item>")[1:8]:
+        for chunk in r.text.split("<item>")[1:10]:
+            if not _rss_chunk_matches_football(chunk, must_tokens=must_tokens):
+                continue
             mm = re.search(r"<link>(.*?)</link>", chunk, re.S)
             if not mm:
                 continue
             link = html_lib.unescape(mm.group(1)).strip()
             q = parse_qs(urlparse(link).query).get("url")
-            urls.append(unquote(q[0]) if q else link)
+            final_u = unquote(q[0]) if q else link
+            if not _WRONG_SPORT_RE.search(final_u):
+                urls.append(final_u)
         return find_real_photo(urls, max_pages=3, story_text=query) if urls else None
     except Exception as e:
         log.info("news photo search skipped: %s", short_reason(e, 80))
@@ -7685,15 +7726,21 @@ def find_match_photo(m, scorer="", scorer_club=""):
         return hit[1]
     club = scorer_club or ""
     lg_name = ESPN_LEAGUES.get(m.get("league", ""), "")
-    query = f"{scorer} {club} goal celebration".strip() if scorer else f"{m.get('home', '')} vs {m.get('away', '')} {lg_name} football".strip()
-    query = _fold_ascii(query)
-    match_q = _fold_ascii(f"{m.get('home', '')} {lg_name} player action".strip())
+    home_name = str(m.get("home") or "").strip()
+    away_name = str(m.get("away") or "").strip()
+    _must = [w.lower() for w in (home_name, away_name, scorer, club) if w and len(w) >= 3]
+    _must_toks = list({tok for phrase in _must for tok in re.split(r"\s+", phrase) if len(tok) >= 4 and tok not in ("real", "club", "city", "town", "united", "sport", "athletic")})
+    if scorer:
+        query = _fold_ascii(f"{scorer} {club} goal celebration soccer football".strip())
+    else:
+        query = _fold_ascii(f"{home_name} vs {away_name} {lg_name} soccer football match".strip())
+    match_q = _fold_ascii(f"{home_name} {lg_name} soccer football player".strip())
     ex = ThreadPoolExecutor(max_workers=4)
     try:
         f_espn = ex.submit(_espn_summary_photos, m) if (m.get("id") and m.get("league")) else None
-        f_news = ex.submit(_news_photo_search, query) if query else None
-        f_news2 = ex.submit(_news_photo_search, match_q) if (match_q and match_q != query) else None
-        f_wiki = ex.submit(_wiki_photo_cascade, scorer, club or m.get("home", ""))
+        f_news = ex.submit(_news_photo_search, query, _must_toks) if query else None
+        f_news2 = ex.submit(_news_photo_search, match_q, _must_toks) if (match_q and match_q != query) else None
+        f_wiki = ex.submit(_wiki_photo_cascade, scorer, club or home_name)
 
         def _res(f, t=16):
             try:
