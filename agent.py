@@ -4083,6 +4083,7 @@ def draft_keyboard(did, brand, swap=True):
         types.InlineKeyboardButton("🔄 ጽሑፍና ፖስተር መልሰህ ቼክ አድርግ", callback_data=f"dr:{did}"),
         types.InlineKeyboardButton("🎬 ሪል ቪዲዮ ሥራ", callback_data=f"rv:{did}"),
     )
+    kb.add(types.InlineKeyboardButton("🎬 60s Short ስራ", callback_data=f"sv:{did}"))
     if swap:
         kb.add(
             types.InlineKeyboardButton(f"🎯 {brand_label(brand)}", callback_data="noop"),
@@ -8452,12 +8453,7 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
         tint = Image.new("RGBA", glass_crop.size, (*BLACK_CARD, 224))
         glass_panel = Image.alpha_composite(glass_crop.convert("RGBA"), tint)
 
-        # Very subtle diagonal sheen lines inside the card (sleek Sport-Ten texture)
-        tex = ImageDraw.Draw(glass_panel, "RGBA")
         gw, gh = glass_panel.size
-        for sx in range(-gh, gw + gh, 88):
-            tex.polygon([(sx, 0), (sx + 34, 0), (sx + 34 - gh // 3, gh), (sx - gh // 3, gh)], fill=(255, 255, 255, 7))
-
         mask = Image.new("L", glass_crop.size, 0)
         ImageDraw.Draw(mask).rounded_rectangle([0, 0, gw, gh], radius=26, fill=255)
         canvas.paste(glass_panel, (card_l, card_top), mask)
@@ -8550,8 +8546,7 @@ def compose_matchday_card(by_league, label="የዛሬ", date_str="", bg_bytes=No
                 draw.text((tx0, ry_mid - ph // 2 - 3), per, font=f_time_am, fill=(238, 240, 246, 245))
                 draw.text((tx0 + pw + gap, ry_mid - nh // 2 - 4), hhmm, font=f_time_num, fill=(*WHITE, 255))
 
-            if idx < n - 1:
-                draw.line([(card_l + 32, y + row_h - 1), (card_r - 32, y + row_h - 1)], fill=(255, 255, 255, 38), width=1)
+
             y += row_h
 
         buf = io.BytesIO()
@@ -10860,6 +10855,22 @@ def handle_media(message):
 
     with state_lock:
         pending_mode = awaiting_topic.get(uid)
+    if pending_mode and pending_mode.startswith("nv_voice:") and kind == "audio":
+        with state_lock:
+            awaiting_topic.pop(uid, None)
+        vid = pending_mode.split(":", 1)[1]
+        ack_id = send_progress(chat_id, "🎙 የራስህን ድምፅ ተቀብዬ ቪዲዮውን እየገነባሁ ነው...")
+        try:
+            data = bot.download_file(bot.get_file(file_id).file_path)
+            tmp_v = os.path.join(tempfile.gettempdir(), f"nv_ov_{vid}.ogg")
+            with open(tmp_v, "wb") as _vf:
+                _vf.write(data)
+            drop_message(chat_id, ack_id)
+            _run_news_video_render(chat_id, vid, voice_override_path=tmp_v)
+        except Exception as _ve:
+            drop_message(chat_id, ack_id)
+            bot.send_message(chat_id, f"❌ የድምፅ መቀየሪያ አልተሳካም: {short_reason(_ve, 120)}")
+        return
     if pending_mode and pending_mode.startswith(("edit_draft:", "edit:")) and kind == "audio":
         with state_lock:
             awaiting_topic.pop(uid, None)
@@ -11842,6 +11853,213 @@ def _send_canva_info(chat_id):
 @private_owner_only
 def cmd_canva(message):
     _send_canva_info(message.chat.id)
+
+
+# ----------------------------------------------------------------------------
+# Zero-CapCut Automated News Video Engine (/short, /long, voice-note override)
+# ----------------------------------------------------------------------------
+_nv_cache = {}  # vid -> {"storyboard": dict, "mode": "short"|"long", "video_path": str, "thumb_path": str, "caption": str}
+
+
+def _nv_build_storyboard(topic_or_url, mode="short"):
+    """Build structured JSON storyboard using existing free-AI chain (llm_write) + real RSS facts."""
+    is_short = (mode == "short")
+    raw_in = str(topic_or_url or "").strip()
+    if raw_in and raw_in.lower() != "daily":
+        facts, srcs = _free_web_research(raw_in, max_items=6 if is_short else 10)
+        topic = raw_in
+    else:
+        items = fetch_feed_items("media", max_age_hours=24, per_feed=5)
+        facts = feed_items_text(items, limit=18)
+        srcs = [("RSS", i.get("link", "")) for i in (items or [])[:6]]
+        topic = "Today's top Ethiopian and global news"
+    n_scenes = 4 if is_short else 6
+    sys_p = (
+        "You are Sekela Media's broadcast news producer. Return ONLY valid JSON (no markdown fences) with keys: "
+        '{"title":"concise Amharic title","category":"ሰበር ዜና","youtube_description":"SEO Amharic summary",'
+        '"tags":["ሰከላሚዲያ","ኢትዮጵያ"],"scenes":[{"narration":"natural Amharic anchor script",'
+        '"headline":"short Amharic headline","subline":"short Amharic subline",'
+        '"image_query":"specific English real press photo query","source":"source name"}]}. '
+        f"Create exactly {n_scenes} scenes using ONLY facts from the notes."
+    )
+    user_p = f"Topic: {topic}\nMode: {'60s vertical Short' if is_short else '3-8 min horizontal YouTube roundup'}\nFacts:\n{(facts or topic)[:3000]}"
+    raw_out, _eng = llm_write([], user_p, sys_p, temperature=0.35, max_tokens=1600, allow_gemini=True)
+    m = re.search(r"\{.*\}", str(raw_out or ""), re.S)
+    if m:
+        try:
+            sb = json.loads(m.group(0))
+            if sb.get("scenes"):
+                return sb
+        except Exception:
+            pass
+    # Clean fallback storyboard from real feed text if JSON parse fails
+    lines_fb = [re.sub(r"^\s*[-*•]+\s*", "", x).strip() for x in str(facts or topic).splitlines() if len(x.strip()) > 18][:n_scenes]
+    if not lines_fb:
+        lines_fb = [topic]
+    return {
+        "title": lines_fb[0][:90],
+        "category": "ሰበር ዜና",
+        "youtube_description": "\n".join(lines_fb[:4]),
+        "tags": ["ሰከላሚዲያ", "SekelaMedia", "EthiopiaNews", "ኢትዮጵያ"],
+        "scenes": [
+            {"narration": ln, "headline": ln[:80], "subline": "", "image_query": ln[:70], "source": "Sekela Media"}
+            for ln in lines_fb
+        ],
+    }
+
+
+def _nv_keyboard(vid, mode="short", storyboard=None):
+    kb = types.InlineKeyboardMarkup()
+    if mode == "short":
+        kb.add(
+            types.InlineKeyboardButton("✅ TG+FB ፖስት", callback_data=f"nvok:{vid}"),
+            types.InlineKeyboardButton("🎙 ድምጽ ቀይር", callback_data=f"nvvo:{vid}"),
+        )
+        kb.add(types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"nvno:{vid}"))
+    else:
+        scenes = (storyboard or {}).get("scenes") or []
+        for idx in range(min(2, len(scenes))):
+            kb.add(types.InlineKeyboardButton(f"✂️ Short #{idx + 1} ቁረጥ", callback_data=f"nvcut:{vid}:{idx}"))
+        kb.add(
+            types.InlineKeyboardButton("🎙 ድምጽ ቀይር", callback_data=f"nvvo:{vid}"),
+            types.InlineKeyboardButton("❌ ሰርዝ", callback_data=f"nvno:{vid}"),
+        )
+    return kb
+
+
+def _run_news_video_render(chat_id, vid, voice_override_path=None):
+    entry = _nv_cache.get(vid)
+    if not entry:
+        bot.send_message(chat_id, "❌ ይህ የቪዲዮ ረቂቅ ጊዜው አልፎበታል።")
+        return
+    sb, mode = entry["storyboard"], entry["mode"]
+    ack = send_progress(chat_id, f"🎬 {'60s Short (9:16)' if mode == 'short' else 'Long Roundup (16:9)'} በእውነተኛ ፎቶዎች እየተዘጋጀ ነው...")
+    try:
+        import news_video_builder as nvb
+        res = nvb.build_news_video(sb, mode=mode, voice_override_path=voice_override_path)
+        entry["video_path"] = res["video_path"]
+        entry["thumb_path"] = res.get("thumbnail_path")
+        cap = f"🎬 {sb.get('title', 'ሰከላ ሚዲያ')} ({res['duration']}s)\nምንጮች፦ {', '.join(res.get('sources') or ['Sekela Media'])}\n\n#ሰከላሚዲያ #SekelaMedia #ኢትዮጵያ"
+        entry["caption"] = cap
+        drop_message(chat_id, ack)
+        with open(res["video_path"], "rb") as vf:
+            bot.send_video(chat_id, vf, caption=cap[:1000], reply_markup=_nv_keyboard(vid, mode, sb), supports_streaming=True, timeout=180)
+        if mode == "long":
+            if res.get("thumbnail_path") and os.path.isfile(res["thumbnail_path"]):
+                with open(res["thumbnail_path"], "rb") as tf:
+                    bot.send_photo(chat_id, tf, caption="🖼️ YouTube Thumbnail (1280×720)")
+            tags_txt = ", ".join(sb.get("tags") or [])
+            bot.send_message(chat_id, f"📺 YouTube Metadata:\n\nርዕስ፦ {sb.get('title', '')}\n\nመግለጫ፦\n{sb.get('youtube_description', '')}\n\nTags፦ {tags_txt}")
+    except Exception as e:
+        drop_message(chat_id, ack)
+        bot.send_message(chat_id, f"❌ ቪዲዮ መገንባት አልተሳካም፦ {short_reason(e, 180)}")
+    finally:
+        if voice_override_path and os.path.isfile(voice_override_path):
+            try:
+                os.remove(voice_override_path)
+            except Exception:
+                pass
+
+
+@bot.message_handler(commands=["short"])
+@private_owner_only
+def cmd_short_news(message):
+    topic = (message.text or "").split(None, 1)
+    arg = topic[1].strip() if len(topic) > 1 else "daily"
+    def _job():
+        sb = _nv_build_storyboard(arg, mode="short")
+        vid = uuid.uuid4().hex[:8]
+        _nv_cache[vid] = {"storyboard": sb, "mode": "short"}
+        _run_news_video_render(message.chat.id, vid)
+    threading.Thread(target=_job, daemon=True).start()
+
+
+@bot.message_handler(commands=["long"])
+@private_owner_only
+def cmd_long_news(message):
+    topic = (message.text or "").split(None, 1)
+    arg = topic[1].strip() if len(topic) > 1 else "daily"
+    def _job():
+        sb = _nv_build_storyboard(arg, mode="long")
+        vid = uuid.uuid4().hex[:8]
+        _nv_cache[vid] = {"storyboard": sb, "mode": "long"}
+        _run_news_video_render(message.chat.id, vid)
+    threading.Thread(target=_job, daemon=True).start()
+
+
+@bot.callback_query_handler(func=lambda c: (c.data or "").startswith(("sv:", "nvok:", "nvvo:", "nvno:", "nvcut:")))
+def cb_news_video(call):
+    if call.from_user.id != OWNER_ID:
+        bot.answer_callback_query(call.id, "Owner only")
+        return
+    data = call.data or ""
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    if data.startswith("sv:"):
+        did = data.split(":", 1)[1]
+        with state_lock:
+            d = pending.get(did)
+        if not d:
+            bot.send_message(chat_id, "❌ ረቂቁ አልተገኘም።")
+            return
+        hl = d.get("headline") or d.get("post", "")[:90]
+        sb = {
+            "title": hl,
+            "category": "ሰበር ዜና",
+            "scenes": [{"narration": re.sub(r"\s+", " ", d.get("post", hl))[:550], "headline": hl, "subline": "", "image_query": hl, "source": "Sekela Media"}],
+        }
+        vid = uuid.uuid4().hex[:8]
+        _nv_cache[vid] = {"storyboard": sb, "mode": "short"}
+        threading.Thread(target=_run_news_video_render, args=(chat_id, vid), daemon=True).start()
+    elif data.startswith("nvvo:"):
+        vid = data.split(":", 1)[1]
+        with state_lock:
+            awaiting_topic[call.from_user.id] = f"nv_voice:{vid}"
+        bot.send_message(chat_id, "🎙 የራስህን ድምፅ (Telegram voice message) አሁን ላክልኝ — በዛ ድምፅ ቪዲዮውን እንደገና እሰራዋለሁ!")
+    elif data.startswith("nvno:"):
+        vid = data.split(":", 1)[1]
+        entry = _nv_cache.pop(vid, None)
+        if entry:
+            for k in ("video_path", "thumb_path"):
+                p = entry.get(k)
+                if p and os.path.isfile(p):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
+        bot.send_message(chat_id, "🗑 ቪዲዮው ተሰርዟል።")
+    elif data.startswith("nvcut:"):
+        _, vid, sidx = data.split(":", 2)
+        entry = _nv_cache.get(vid)
+        if not entry:
+            return
+        sc = (entry["storyboard"].get("scenes") or [])[int(sidx)]
+        sub_sb = {"title": sc.get("headline", "ሰከላ ሚዲያ"), "category": "ሰበር ዜና", "scenes": [sc]}
+        nvid = uuid.uuid4().hex[:8]
+        _nv_cache[nvid] = {"storyboard": sub_sb, "mode": "short"}
+        threading.Thread(target=_run_news_video_render, args=(chat_id, nvid), daemon=True).start()
+    elif data.startswith("nvok:"):
+        vid = data.split(":", 1)[1]
+        entry = _nv_cache.get(vid)
+        if not entry or not entry.get("video_path") or not os.path.isfile(entry["video_path"]):
+            bot.send_message(chat_id, "❌ ቪዲዮው ፋይል አልተገኘም።")
+            return
+        def _pub():
+            msgs = []
+            try:
+                with open(entry["video_path"], "rb") as vf:
+                    bot.send_video(BRANDS["media"]["tg"], vf, caption=entry.get("caption", "")[:1000], supports_streaming=True, timeout=180)
+                msgs.append("✅ TG (@sekelamediaET)")
+            except Exception as _te:
+                msgs.append(f"⚠️ TG: {short_reason(_te, 80)}")
+            try:
+                with open(entry["video_path"], "rb") as vf:
+                    fb_publish_video(vf.read(), entry.get("caption", "")[:1000], brand="media")
+                msgs.append("✅ FB (ሰከላ Sekela)")
+            except Exception as _fe:
+                msgs.append(f"⚠️ FB: {short_reason(_fe, 80)}")
+            bot.send_message(chat_id, " | ".join(msgs))
+        threading.Thread(target=_pub, daemon=True).start()
 
 
 @bot.message_handler(commands=["shorts", "clips"])
