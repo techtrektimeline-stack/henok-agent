@@ -1252,11 +1252,11 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
         _cf_tok = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
         if _cf_acc and _cf_tok and _now_ts >= _llm_cooldowns.get("CLOUDFLARE_AI", 0):
             _cf_url = f"https://api.cloudflare.com/client/v4/accounts/{_cf_acc}/ai/v1/chat/completions"
-            for _cfm in ("@cf/google/gemma-4-26b-a4b-it",):
+            for _cfm in ("@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct"):
                 try:
                     r = requests.post(_cf_url, headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
-                                      json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1600)},
-                                      timeout=15)
+                                      json={"model": _cfm, "messages": messages, "temperature": min(temperature, 0.55), "max_tokens": min(max_tokens, 1400)},
+                                      timeout=25)
                     if r.status_code == 200:
                         txt = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
                         if txt.strip():
@@ -1310,7 +1310,7 @@ def llm_write(user_text, history=None, system=None, allow_gemini=True, max_token
                     break
     if GROQ_API_KEY:
         groq_keys = [k.strip() for k in GROQ_API_KEY.split(",") if k.strip()]
-        groq_cands = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+        groq_cands = ["openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai/gpt-oss-120b"]
         groq_msgs = [{"role": m["role"], "content": str(m["content"])[:2600]} for m in messages]
         for gk in groq_keys:
             for gm in groq_cands:
@@ -3831,8 +3831,8 @@ def build_draft(topic, facts=None, sources=None, allow_fallback=True, brand=None
         if best is None or score < best_score:
             best, best_score = (pkg, built), score
             _used_eng = engine
-        if score == 0:
-            break
+        if score == 0 or time.time() < _gm_dead_until:
+            break  # single-pass during Gemini cooldown prevents Groq HTTP 429 burst
         extra = "\n\nREWRITE:"
         if longs:
             extra += " some sentences were longer than 26 words - split them (mostly 12-22 words each)."
