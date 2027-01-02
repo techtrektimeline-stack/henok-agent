@@ -4,3 +4,6 @@ Pillow
 yt-dlp
 imageio-ffmpeg
 edge-tts
+beautifulsoup4
+duckduckgo-search
+numpy
